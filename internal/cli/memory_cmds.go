@@ -1,0 +1,325 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/b92c/bbstack/internal/config"
+	"github.com/b92c/bbstack/internal/embeddings"
+	"github.com/b92c/bbstack/internal/profile"
+	"github.com/b92c/bbstack/internal/repo"
+	"github.com/b92c/bbstack/internal/retrieval"
+	"github.com/b92c/bbstack/internal/storage"
+	"github.com/spf13/cobra"
+)
+
+func RegisterPhase2Commands(root *cobra.Command) {
+	root.AddCommand(
+		newRememberCmd(),
+		newForgetCmd(),
+		newMemoryCmd(),
+		newModelsCmd(),
+		newAuditCmd(),
+	)
+}
+
+func resolveStoreForCLI(ctx context.Context, repoPath, explicitProfile string) (*profile.Handle, repo.Identity, *storage.Store, error) {
+	if repoPath == "" || repoPath == "." {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, repo.Identity{}, nil, err
+		}
+		repoPath = wd
+	}
+	paths, err := config.ResolvePaths()
+	if err != nil {
+		return nil, repo.Identity{}, nil, err
+	}
+	global, err := config.LoadGlobal(paths)
+	if err != nil {
+		return nil, repo.Identity{}, nil, err
+	}
+	res, err := profile.NewResolver(paths, global)
+	if err != nil {
+		return nil, repo.Identity{}, nil, err
+	}
+	id, err := repo.ResolveIdentity(ctx, repoPath)
+	if err != nil {
+		return nil, repo.Identity{}, nil, err
+	}
+	h, err := res.Resolve(explicitProfile, id)
+	if err != nil {
+		return nil, repo.Identity{}, nil, err
+	}
+	st, err := storage.Open(h)
+	if err != nil {
+		return nil, repo.Identity{}, nil, err
+	}
+	return h, id, st, nil
+}
+
+func newRememberCmd() *cobra.Command {
+	var repoPath, explicitProfile, kind, scope string
+	var pin bool
+	cmd := &cobra.Command{
+		Use:   "remember <rule_or_decision>",
+		Short: "Persist an explicit, human-verified engineering learning",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			h, id, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			text := args[0]
+			title := text
+			if len(title) > 96 {
+				title = title[:93] + "..."
+			}
+			repoID := id.RepoID
+			if scope == "profile" {
+				repoID = ""
+			}
+			saved, err := st.SaveLearning(cmd.Context(), storage.Learning{
+				Scope:      scope,
+				RepoID:     repoID,
+				Kind:       kind,
+				Title:      title,
+				Content:    text,
+				Tags:       []string{kind, "human_explicit"},
+				Status:     "verified",
+				Pinned:     pin,
+				Score:      75.0,
+				Confidence: 0.85,
+			})
+			if err != nil {
+				return err
+			}
+			_ = st.AddEvidence(cmd.Context(), saved.LearningID, "", "", "human_explicit", 25.0, "cli remember")
+			fmt.Printf("Saved [%s] in profile=%s scope=%s pinned=%v\n", saved.LearningID, h.Name(), scope, pin)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&repoPath, "repo", ".", "Repository path")
+	cmd.Flags().StringVar(&explicitProfile, "profile", "", "Explicit profile")
+	cmd.Flags().StringVar(&kind, "kind", "rule", "rule | decision | anti_pattern | pitfall | preference")
+	cmd.Flags().StringVar(&scope, "scope", "repo", "repo | profile | stack")
+	cmd.Flags().BoolVar(&pin, "pin", false, "Pin learning (exempt from temporal decay)")
+	return cmd
+}
+
+func newForgetCmd() *cobra.Command {
+	var repoPath, explicitProfile string
+	cmd := &cobra.Command{
+		Use:   "forget <learning_id>",
+		Short: "Reject and remove a learning from active search indices",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_, _, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			if err := st.DeleteLearningFromSearch(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("Forgotten %s\n", args[0])
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&repoPath, "repo", ".", "Repository path")
+	cmd.Flags().StringVar(&explicitProfile, "profile", "", "Explicit profile")
+	return cmd
+}
+
+func newMemoryCmd() *cobra.Command {
+	var repoPath, explicitProfile string
+	cmd := &cobra.Command{
+		Use:   "memory",
+		Short: "Search and inspect persisted memories",
+	}
+
+	searchCmd := &cobra.Command{
+		Use:   "search <query>",
+		Short: "Search memories using hybrid FTS5 + local embeddings",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			h, _, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
+			if err != nil {
+				return err
+			}
+			st.Close()
+			eng := retrieval.NewEngine(embeddings.NewLazyLocalEmbedder(h.Config().Context.EmbeddingModel, h.Paths().ModelsCacheDir()))
+			defer eng.Close()
+			recs, err := eng.SearchMemory(cmd.Context(), h, args[0], "", 10)
+			if err != nil {
+				return err
+			}
+			for _, r := range recs {
+				fmt.Printf("[%s] (%.0f | %s | %s) %s\n", r.LearningID, r.Score, r.Kind, r.Scope, r.Title)
+			}
+			return nil
+		},
+	}
+	searchCmd.Flags().StringVar(&repoPath, "repo", ".", "Repository path")
+	searchCmd.Flags().StringVar(&explicitProfile, "profile", "", "Explicit profile")
+
+	inspectCmd := &cobra.Command{
+		Use:   "inspect <learning_id>",
+		Short: "Inspect a learning record in JSON",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_, _, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			l, err := st.GetLearning(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			b, _ := json.MarshalIndent(l, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		},
+	}
+	inspectCmd.Flags().StringVar(&repoPath, "repo", ".", "Repository path")
+	inspectCmd.Flags().StringVar(&explicitProfile, "profile", "", "Explicit profile")
+
+	cmd.AddCommand(searchCmd, inspectCmd)
+	return cmd
+}
+
+func newModelsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "models",
+		Short: "Manage lightweight local embedding models",
+	}
+
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List available and downloaded local embedding models",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			paths, err := config.ResolvePaths()
+			if err != nil {
+				return err
+			}
+			for _, m := range embeddings.BuiltinCatalog {
+				status := "not downloaded"
+				if info, err := os.Stat(filepath.Join(paths.ModelsCacheDir(), m.ID+".bin")); err == nil {
+					status = fmt.Sprintf("installed (%.1f MB)", float64(info.Size())/(1024*1024))
+				}
+				fmt.Printf("%-26s dims=%d ~%3dMB  [%s]\n  %s\n", m.ID, m.Dims, m.SizeMB, status, m.Description)
+			}
+			return nil
+		},
+	}
+
+	var skipVerify bool
+	pull := &cobra.Command{
+		Use:   "pull <model_id>",
+		Short: "Download a lightweight local embedding model with SHA-256 verification",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			spec, ok := embeddings.FindSpec(args[0])
+			if !ok {
+				return fmt.Errorf("unknown model %q (run 'bbstack models list')", args[0])
+			}
+			paths, err := config.ResolvePaths()
+			if err != nil {
+				return err
+			}
+			sha := spec.SHA256
+			if skipVerify {
+				sha = ""
+			}
+			fmt.Printf("Downloading %s (~%d MB)...\n", spec.ID, spec.SizeMB)
+			outPath, err := embeddings.PullModel(cmd.Context(), spec, paths.ModelsCacheDir(), sha)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Installed %s at %s\n", spec.ID, outPath)
+			return nil
+		},
+	}
+	pull.Flags().BoolVar(&skipVerify, "skip-sha256", false, "Skip SHA-256 verification (for mirror testing)")
+
+	remove := &cobra.Command{
+		Use:   "remove <model_id>",
+		Short: "Delete a downloaded local model",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			paths, err := config.ResolvePaths()
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(paths.ModelsCacheDir(), args[0]+".bin")
+			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			fmt.Printf("Removed %s\n", args[0])
+			return nil
+		},
+	}
+
+	bench := &cobra.Command{
+		Use:   "bench <model_id>",
+		Short: "Benchmark local embedding latency",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			paths, err := config.ResolvePaths()
+			if err != nil {
+				return err
+			}
+			emb := embeddings.NewLazyLocalEmbedder(args[0], paths.ModelsCacheDir())
+			t0 := time.Now()
+			for i := 0; i < 100; i++ {
+				if _, err := emb.Embed(cmd.Context(), "Avoid N+1 queries using gorm.Preload in repository layer"); err != nil {
+					return err
+				}
+			}
+			avg := float64(time.Since(t0).Microseconds()) / 100.0 / 1000.0
+			fmt.Printf("Model %s: avg %.3f ms/query over 100 iterations\n", args[0], avg)
+			return nil
+		},
+	}
+
+	cmd.AddCommand(list, pull, remove, bench)
+	return cmd
+}
+
+func newAuditCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "audit",
+		Short: "Display recent DLP redaction and policy audit events",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			paths, err := config.ResolvePaths()
+			if err != nil {
+				return err
+			}
+			b, err := os.ReadFile(paths.AuditLogPath())
+			if err != nil {
+				if os.IsNotExist(err) {
+					fmt.Println("No audit events recorded.")
+					return nil
+				}
+				return err
+			}
+			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+			start := 0
+			if len(lines) > 50 {
+				start = len(lines) - 50
+			}
+			for _, l := range lines[start:] {
+				fmt.Println(l)
+			}
+			return nil
+		},
+	}
+}
