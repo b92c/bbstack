@@ -100,7 +100,7 @@ func (o *OllamaEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("ollama embed status %d", resp.StatusCode)
 	}
@@ -177,7 +177,7 @@ func (l *LazyLocalEmbedder) Embed(ctx context.Context, text string) ([]float32, 
 
 func tokenizeSubwords(s string) []string {
 	fields := strings.FieldsFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-')
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '-'
 	})
 	out := make([]string, 0, len(fields)*2)
 	for _, f := range fields {
@@ -234,7 +234,7 @@ func PullModel(ctx context.Context, spec ModelSpec, cacheDir string, expectedSHA
 		cleanup()
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		cleanup()
 		return "", fmt.Errorf("download %s: HTTP %d", spec.URL, resp.StatusCode)

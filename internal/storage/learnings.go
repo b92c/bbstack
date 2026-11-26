@@ -181,7 +181,7 @@ func (s *Store) TopLearningsForContext(ctx context.Context, repoID string, limit
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []compiler.MemorySnippet
 	for rows.Next() {
@@ -221,7 +221,7 @@ func (s *Store) SearchFTS5(ctx context.Context, query string, kind string, limit
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []Learning
 	for rows.Next() {
@@ -269,7 +269,7 @@ func (s *Store) LoadAllEmbeddings(ctx context.Context) (map[string][]float32, er
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make(map[string][]float32)
 	for rows.Next() {
 		var id string

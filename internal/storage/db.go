@@ -163,11 +163,12 @@ func sleepWithJitter(attempt int) {
 }
 
 func runMigrations(db *sql.DB, backupsDir, dbPath string) error {
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
 	var current int
-	_ = db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current)
+	_ = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current)
 	if current >= 1 {
 		return nil
 	}
@@ -178,9 +179,9 @@ func runMigrations(db *sql.DB, backupsDir, dbPath string) error {
 			_ = os.WriteFile(filepath.Join(backupsDir, fmt.Sprintf("memory-v%d-%d.db", current, time.Now().Unix())), raw, 0o600)
 		}
 	}
-	if _, err := db.Exec(migration001); err != nil {
+	if _, err := db.ExecContext(ctx, migration001); err != nil {
 		return fmt.Errorf("apply migration 001: %w", err)
 	}
-	_, err := db.Exec(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)`, time.Now().UTC().Format(time.RFC3339))
+	_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)`, time.Now().UTC().Format(time.RFC3339))
 	return err
 }

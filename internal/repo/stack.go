@@ -175,7 +175,7 @@ func parseGoMod(path string, deps map[string]string) {
 	if err != nil {
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	inRequire := false
 	for sc.Scan() {

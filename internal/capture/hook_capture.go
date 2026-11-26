@@ -56,7 +56,7 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 
 	sessID := strField(parsed, "session_id")
 	if sessID == "" {

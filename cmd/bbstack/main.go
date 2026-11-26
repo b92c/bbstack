@@ -29,7 +29,7 @@ func main() {
 			engine = retrieval.NewEngine(emb)
 			return engine
 		},
-		ExtraCommands: cli.RegisterPhase2Commands,
+		ExtraCommands: cli.RegisterAllCommands,
 	}
 
 	err := cli.Execute(hooks)
