@@ -1,0 +1,360 @@
+package storage
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/b92c/bbstack/internal/compiler"
+	"github.com/b92c/bbstack/internal/repo"
+)
+
+type Learning struct {
+	LearningID       string            `json:"learning_id"`
+	Scope            string            `json:"scope"`
+	RepoID           string            `json:"repo_id,omitempty"`
+	Kind             string            `json:"kind"`
+	Title            string            `json:"title"`
+	Content          string            `json:"content"`
+	Tags             []string          `json:"tags"`
+	DepConstraints   map[string]string `json:"dep_constraints,omitempty"`
+	Status           string            `json:"status"`
+	Pinned           bool              `json:"pinned"`
+	Score            float64           `json:"score"`
+	Confidence       float64           `json:"confidence"`
+	RetrievalCount   int               `json:"retrieval_count"`
+	PositiveEvidence int               `json:"positive_evidence"`
+	NegativeEvidence int               `json:"negative_evidence"`
+	LastAccessedAt   string            `json:"last_accessed_at,omitempty"`
+	LastValidatedAt  string            `json:"last_validated_at,omitempty"`
+	CreatedAt        string            `json:"created_at"`
+	UpdatedAt        string            `json:"updated_at"`
+}
+
+// UpsertRepo inserts or updates a repository record.
+func (s *Store) UpsertRepo(ctx context.Context, id repo.Identity, fp repo.StackFingerprint) error {
+	stackJSON, _ := json.Marshal(fp)
+	now := time.Now().UTC().Format(time.RFC3339)
+	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO repos(repo_id, display_name, canonical_remote, last_known_path, stack_json, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?)
+			ON CONFLICT(repo_id) DO UPDATE SET
+				display_name = excluded.display_name,
+				canonical_remote = excluded.canonical_remote,
+				last_known_path = excluded.last_known_path,
+				stack_json = excluded.stack_json,
+				updated_at = excluded.updated_at
+		`, id.RepoID, id.DisplayName, id.CanonicalRemote, id.RootPath, string(stackJSON), now)
+		return err
+	})
+}
+
+// RecordEvent sanitizes summary via DLP and persists an event + optional candidate learning.
+func (s *Store) RecordEvent(ctx context.Context, sessionID string, id repo.Identity, source, evType, summary string, files []string) (string, []string, error) {
+	san := s.redactor.Sanitize(summary)
+	if san.Blocked {
+		return "", san.RedactedRules, fmt.Errorf("blocked by DLP policy (rules=%v)", san.RedactedRules)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	evID := newID("evt", sessionID+"|"+id.RepoID+"|"+san.Text+"|"+now)
+	filesJSON, _ := json.Marshal(files)
+
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if id.RepoID != "" {
+			disp := id.DisplayName
+			if disp == "" {
+				disp = id.RepoID
+			}
+			_, _ = tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO repos(repo_id, display_name, stack_json, updated_at)
+				VALUES(?, ?, '{}', ?)
+			`, id.RepoID, disp, now)
+		}
+		if sessionID != "" {
+			_, _ = tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO sessions(session_id, repo_id, agent_client, started_at, dream_status, content_hash)
+				VALUES(?, ?, ?, ?, 'pending', ?)
+			`, sessionID, id.RepoID, source, now, evID)
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO events(event_id, session_id, repo_id, source, event_type, summary, files_json, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		`, evID, nullIfEmpty(sessionID), nullIfEmpty(id.RepoID), source, evType, san.Text, string(filesJSON), now)
+		return err
+	})
+	return evID, san.RedactedRules, err
+}
+
+// SaveLearning persists a learning (applying mandatory DLP redaction) and updates FTS5.
+func (s *Store) SaveLearning(ctx context.Context, l Learning) (Learning, error) {
+	sanTitle := s.redactor.Sanitize(l.Title)
+	sanContent := s.redactor.Sanitize(l.Content)
+	if sanTitle.Blocked || sanContent.Blocked {
+		return l, fmt.Errorf("learning blocked by DLP policy")
+	}
+	l.Title = sanTitle.Text
+	l.Content = sanContent.Text
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if l.LearningID == "" {
+		l.LearningID = newID("lrn", l.Scope+"|"+l.RepoID+"|"+l.Title)
+	}
+	if l.Status == "" {
+		l.Status = "candidate"
+	}
+	if l.CreatedAt == "" {
+		l.CreatedAt = now
+	}
+	l.UpdatedAt = now
+
+	tagsJSON, _ := json.Marshal(l.Tags)
+	depsJSON, _ := json.Marshal(l.DepConstraints)
+	pinnedInt := 0
+	if l.Pinned {
+		pinnedInt = 1
+	}
+
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if l.RepoID != "" {
+			_, _ = tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO repos(repo_id, display_name, stack_json, updated_at)
+				VALUES(?, ?, '{}', ?)
+			`, l.RepoID, l.RepoID, now)
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO learnings(
+				learning_id, scope, repo_id, kind, title, content, tags_json, dep_constraints,
+				status, pinned, score, confidence, positive_evidence, negative_evidence,
+				last_validated_at, created_at, updated_at
+			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(learning_id) DO UPDATE SET
+				title = excluded.title,
+				content = excluded.content,
+				tags_json = excluded.tags_json,
+				status = excluded.status,
+				pinned = excluded.pinned,
+				score = excluded.score,
+				confidence = excluded.confidence,
+				positive_evidence = excluded.positive_evidence,
+				negative_evidence = excluded.negative_evidence,
+				updated_at = excluded.updated_at
+		`, l.LearningID, l.Scope, nullIfEmpty(l.RepoID), l.Kind, l.Title, l.Content, string(tagsJSON), string(depsJSON),
+			l.Status, pinnedInt, l.Score, l.Confidence, l.PositiveEvidence, l.NegativeEvidence,
+			nullIfEmpty(l.LastValidatedAt), l.CreatedAt, l.UpdatedAt)
+		if err != nil {
+			return err
+		}
+		_, _ = tx.ExecContext(ctx, `DELETE FROM learnings_fts WHERE learning_id = ?`, l.LearningID)
+		_, err = tx.ExecContext(ctx, `INSERT INTO learnings_fts(learning_id, title, content, tags_json) VALUES(?, ?, ?, ?)`,
+			l.LearningID, l.Title, l.Content, string(tagsJSON))
+		return err
+	})
+	return l, err
+}
+
+// TopLearningsForContext fetches top-scored learnings using an indexed UNION ALL (Guardrail 6).
+func (s *Store) TopLearningsForContext(ctx context.Context, repoID string, limit int) ([]compiler.MemorySnippet, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+	rows, err := s.readerDB.QueryContext(ctx, `
+		SELECT learning_id, scope, kind, title, content, score, pinned
+		FROM (
+			SELECT learning_id, scope, kind, title, content, score, pinned, 1 AS prio
+			FROM learnings
+			WHERE status IN ('active','verified','promotion_pending') AND repo_id = ?
+			UNION ALL
+			SELECT learning_id, scope, kind, title, content, score, pinned, 0 AS prio
+			FROM learnings
+			WHERE status IN ('active','verified','promotion_pending') AND scope IN ('profile','stack')
+		)
+		ORDER BY pinned DESC, prio DESC, score DESC
+		LIMIT ?
+	`, repoID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []compiler.MemorySnippet
+	for rows.Next() {
+		var m compiler.MemorySnippet
+		var pinned int
+		if err := rows.Scan(&m.LearningID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Score, &pinned); err != nil {
+			return nil, err
+		}
+		m.Pinned = pinned == 1
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// SearchFTS5 executes a sanitized FTS5 BM25 search within the profile.
+func (s *Store) SearchFTS5(ctx context.Context, query string, kind string, limit int) ([]Learning, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	q := SanitizeFTS5Query(query)
+	sqlStr := `
+		SELECT l.learning_id, l.scope, COALESCE(l.repo_id, ''), l.kind, l.title, l.content, l.tags_json,
+		       l.status, l.pinned, l.score, l.confidence
+		FROM learnings_fts
+		JOIN learnings l ON l.learning_id = learnings_fts.learning_id
+		WHERE learnings_fts MATCH ?
+		  AND l.status IN ('active','verified','promotion_pending')`
+	args := []any{q}
+	if kind != "" {
+		sqlStr += ` AND l.kind = ?`
+		args = append(args, kind)
+	}
+	sqlStr += ` ORDER BY bm25(learnings_fts) ASC, l.score DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.readerDB.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Learning
+	for rows.Next() {
+		var l Learning
+		var tagsRaw string
+		var pinned int
+		if err := rows.Scan(&l.LearningID, &l.Scope, &l.RepoID, &l.Kind, &l.Title, &l.Content, &tagsRaw,
+			&l.Status, &pinned, &l.Score, &l.Confidence); err != nil {
+			return nil, err
+		}
+		l.Pinned = pinned == 1
+		_ = json.Unmarshal([]byte(tagsRaw), &l.Tags)
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SaveEmbedding(ctx context.Context, learningID, modelID string, vec []float32) error {
+	buf := make([]byte, len(vec)*4)
+	for i, v := range vec {
+		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(v))
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO learning_embeddings(learning_id, model_id, dims, vector_blob, updated_at)
+			VALUES(?, ?, ?, ?, ?)
+			ON CONFLICT(learning_id) DO UPDATE SET
+				model_id = excluded.model_id,
+				dims = excluded.dims,
+				vector_blob = excluded.vector_blob,
+				updated_at = excluded.updated_at
+		`, learningID, modelID, len(vec), buf, now)
+		return err
+	})
+}
+
+func (s *Store) LoadAllEmbeddings(ctx context.Context) (map[string][]float32, error) {
+	rows, err := s.readerDB.QueryContext(ctx, `
+		SELECT e.learning_id, e.vector_blob
+		FROM learning_embeddings e
+		JOIN learnings l ON l.learning_id = e.learning_id
+		WHERE l.status IN ('active','verified','promotion_pending')
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]float32)
+	for rows.Next() {
+		var id string
+		var blob []byte
+		if err := rows.Scan(&id, &blob); err != nil {
+			return nil, err
+		}
+		n := len(blob) / 4
+		vec := make([]float32, n)
+		for i := 0; i < n; i++ {
+			vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:]))
+		}
+		out[id] = vec
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetLearning(ctx context.Context, learningID string) (Learning, error) {
+	var l Learning
+	var tagsRaw string
+	var pinned int
+	err := s.readerDB.QueryRowContext(ctx, `
+		SELECT learning_id, scope, COALESCE(repo_id, ''), kind, title, content, tags_json,
+		       status, pinned, score, confidence, positive_evidence, negative_evidence, created_at, updated_at
+		FROM learnings WHERE learning_id = ?
+	`, learningID).Scan(&l.LearningID, &l.Scope, &l.RepoID, &l.Kind, &l.Title, &l.Content, &tagsRaw,
+		&l.Status, &pinned, &l.Score, &l.Confidence, &l.PositiveEvidence, &l.NegativeEvidence, &l.CreatedAt, &l.UpdatedAt)
+	if err != nil {
+		return Learning{}, err
+	}
+	l.Pinned = pinned == 1
+	_ = json.Unmarshal([]byte(tagsRaw), &l.Tags)
+	return l, nil
+}
+
+func (s *Store) DeleteLearningFromSearch(ctx context.Context, learningID string) error {
+	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE learnings SET status = 'rejected', updated_at = ? WHERE learning_id = ?`,
+			time.Now().UTC().Format(time.RFC3339), learningID); err != nil {
+			return err
+		}
+		_, _ = tx.ExecContext(ctx, `DELETE FROM learnings_fts WHERE learning_id = ?`, learningID)
+		_, _ = tx.ExecContext(ctx, `DELETE FROM learning_embeddings WHERE learning_id = ?`, learningID)
+		return nil
+	})
+}
+
+func (s *Store) AddEvidence(ctx context.Context, learningID, sessionID, eventID, signalType string, weight float64, note string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	evID := newID("evd", learningID+"|"+signalType+"|"+now)
+	sanNote := s.redactor.Sanitize(note).Text
+	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO learning_evidence(evidence_id, learning_id, session_id, event_id, signal_type, weight, note, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		`, evID, learningID, nullIfEmpty(sessionID), nullIfEmpty(eventID), signalType, weight, sanNote, now)
+		if err != nil {
+			return err
+		}
+		posInc, negInc := 0, 0
+		if weight > 0 {
+			posInc = 1
+		} else if weight < 0 {
+			negInc = 1
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE learnings
+			SET score = MIN(100.0, MAX(0.0, score + ?)),
+			    positive_evidence = positive_evidence + ?,
+			    negative_evidence = negative_evidence + ?,
+			    updated_at = ?
+			WHERE learning_id = ?
+		`, weight, posInc, negInc, now, learningID)
+		return err
+	})
+}
+
+func newID(prefix, seed string) string {
+	sum := sha256.Sum256([]byte(seed + "|" + time.Now().UTC().Format(time.RFC3339Nano)))
+	return prefix + "-" + hex.EncodeToString(sum[:6])
+}
+
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
