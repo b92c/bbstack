@@ -139,9 +139,10 @@ func (e *Engine) SearchMemory(ctx context.Context, h *profile.Handle, query stri
 	items := make([]ranked, 0, len(byID))
 	for id, l := range byID {
 		s := fused[id]
-		if l.Scope == "repo" {
+		switch l.Scope {
+		case "repo":
 			s *= 1.35
-		} else if l.Scope == "stack" {
+		case "stack":
 			s *= 1.10
 		}
 		if l.Kind == "anti_pattern" || l.Kind == "pitfall" {

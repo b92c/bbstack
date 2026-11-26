@@ -75,7 +75,7 @@ func newRememberCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer st.Close()
+			defer func() { _ = st.Close() }()
 
 			text := args[0]
 			title := text
@@ -125,7 +125,7 @@ func newForgetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer st.Close()
+			defer func() { _ = st.Close() }()
 			if err := st.DeleteLearningFromSearch(cmd.Context(), args[0]); err != nil {
 				return err
 			}
@@ -154,7 +154,7 @@ func newMemoryCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st.Close()
+			_ = st.Close()
 			eng := retrieval.NewEngine(embeddings.NewLazyLocalEmbedder(h.Config().Context.EmbeddingModel, h.Paths().ModelsCacheDir()))
 			defer eng.Close()
 			recs, err := eng.SearchMemory(cmd.Context(), h, args[0], "", 10)
@@ -179,7 +179,7 @@ func newMemoryCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer st.Close()
+			defer func() { _ = st.Close() }()
 			l, err := st.GetLearning(cmd.Context(), args[0])
 			if err != nil {
 				return err
