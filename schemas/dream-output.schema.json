@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bbstack dream critic output",
+  "type": "object",
+  "required": ["candidates"],
+  "properties": {
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["action", "scope", "kind", "title", "content", "tags", "citations"],
+        "properties": {
+          "action": { "type": "string", "enum": ["CREATE_NEW", "MERGE_INTO", "REINFORCE", "CONTRADICT", "DISCARD_NOISE"] },
+          "target_learning_id": { "type": "string" },
+          "scope": { "type": "string", "enum": ["repo", "profile", "stack"] },
+          "kind": { "type": "string", "enum": ["rule", "decision", "anti_pattern", "pitfall", "preference"] },
+          "title": { "type": "string", "minLength": 5, "maxLength": 160 },
+          "content": { "type": "string", "minLength": 10 },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "dep_constraints": { "type": "object", "additionalProperties": { "type": "string" } },
+          "citations": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["source_type", "source_id", "excerpt"],
+              "properties": {
+                "source_type": { "type": "string", "enum": ["session", "event"] },
+                "source_id": { "type": "string", "minLength": 1 },
+                "excerpt": { "type": "string", "minLength": 3 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

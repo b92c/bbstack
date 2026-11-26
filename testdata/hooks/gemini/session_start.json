@@ -1,0 +1,6 @@
+{
+  "session_id": "gemini-sess-001",
+  "cwd": "/Users/dev/personal/lab-ai",
+  "event": "SessionStart",
+  "model": "gemini-2.5-pro"
+}

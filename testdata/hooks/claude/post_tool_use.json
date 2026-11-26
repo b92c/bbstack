@@ -1,0 +1,13 @@
+{
+  "session_id": "claude-sess-001",
+  "cwd": "/Users/dev/work/payments-api",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "go test ./..."
+  },
+  "tool_response": {
+    "exit_code": 0,
+    "stdout": "ok github.com/acme/payments-api 0.42s"
+  }
+}

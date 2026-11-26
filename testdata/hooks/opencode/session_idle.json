@@ -1,0 +1,7 @@
+{
+  "session_id": "opencode-sess-001",
+  "directory": "/Users/dev/personal/my-cli",
+  "event": "session.idle",
+  "provider": "ollama",
+  "model": "qwen2.5-coder:14b"
+}

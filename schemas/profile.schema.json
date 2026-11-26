@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bbstack profile config",
+  "type": "object",
+  "required": ["name", "isolation"],
+  "properties": {
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$" },
+    "isolation": { "type": "string", "enum": ["strict", "standard"] },
+    "match": {
+      "type": "object",
+      "properties": {
+        "git_remotes": { "type": "array", "items": { "type": "string" } },
+        "paths": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "encryption": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "key_ref": { "type": "string" }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "properties": {
+        "allow_external_llms": { "type": "boolean" },
+        "block_unlisted": { "type": "boolean" },
+        "allowed_providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "type", "model"],
+            "properties": {
+              "id": { "type": "string" },
+              "type": { "type": "string", "enum": ["anthropic", "gemini", "vertex_ai", "openai_compat", "ollama"] },
+              "base_url": { "type": "string" },
+              "api_key_ref": { "type": "string" },
+              "project_env": { "type": "string" },
+              "model": { "type": "string" },
+              "data_retention": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "dlp": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["redact_and_log", "block_on_match"] },
+        "custom_patterns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "regex"],
+            "properties": {
+              "name": { "type": "string" },
+              "regex": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "dream": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "trigger": { "type": "string", "enum": ["debounced", "schedule", "manual_only"] },
+        "debounce_minutes": { "type": "integer", "minimum": 1 },
+        "min_sessions": { "type": "integer", "minimum": 1 },
+        "require_ac_power": { "type": "boolean" },
+        "daily_cost_cap_usd": { "type": "number", "minimum": 0 },
+        "monthly_cost_cap_usd": { "type": "number", "minimum": 0 },
+        "provider_ref": { "type": "string" }
+      }
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "bootstrap_token_budget": { "type": "integer", "minimum": 200 },
+        "on_demand_token_budget": { "type": "integer", "minimum": 500 },
+        "embeddings": { "type": "string", "enum": ["disabled", "local_only", "ollama", "provider_ref"] },
+        "embedding_model": { "type": "string" }
+      }
+    }
+  }
+}

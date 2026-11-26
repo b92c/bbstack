@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bbstack global config",
+  "type": "object",
+  "required": ["version", "unmatched_policy", "profiles"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "unmatched_policy": { "type": "string", "enum": ["quarantine", "default_profile"] },
+    "default_profile": { "type": "string" },
+    "profiles": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  },
+  "additionalProperties": false
+}

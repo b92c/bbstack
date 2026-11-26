@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bbstack skill v2 frontmatter",
+  "type": "object",
+  "required": ["schema_version", "id", "name"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 2 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "type": "string" },
+    "description": { "type": "string" },
+    "roles": { "type": "array", "items": { "type": "string" } },
+    "priority": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "scope": { "type": "string", "enum": ["global", "profile", "pack"] },
+    "locked": { "type": "boolean" },
+    "match": {
+      "type": "object",
+      "properties": {
+        "files": { "type": "array", "items": { "type": "string" } },
+        "globs": { "type": "array", "items": { "type": "string" } },
+        "dependencies": {
+          "type": "object",
+          "properties": {
+            "any": { "type": "array", "items": { "type": "string" } },
+            "all": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "intents": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "composition": {
+      "type": "object",
+      "properties": {
+        "requires": { "type": "array", "items": { "type": "string" } },
+        "conflicts_with": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "summary_max_tokens": { "type": "integer", "minimum": 20 },
+        "full_max_tokens": { "type": "integer", "minimum": 50 }
+      }
+    }
+  }
+}

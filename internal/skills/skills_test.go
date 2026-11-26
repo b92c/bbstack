@@ -1,0 +1,68 @@
+package skills
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/b92c/bbstack/internal/repo"
+)
+
+func TestParseAndRouteSkills(t *testing.T) {
+	dir := t.TempDir()
+	goSkillDir := filepath.Join(dir, "backend-go")
+	_ = os.MkdirAll(filepath.Join(goSkillDir, "references"), 0o755)
+	_ = os.WriteFile(filepath.Join(goSkillDir, "references", "grpc.md"), []byte("# gRPC Deep Ref"), 0o644)
+
+	skillMD := `---
+schema_version: 2
+id: backend-go
+name: Go Backend Engineering
+priority: 90
+roles: [backend, code-review]
+match:
+  files: ["go.mod"]
+  dependencies:
+    any: ["google.golang.org/grpc"]
+  intents: ["grpc", "api"]
+budget:
+  summary_max_tokens: 150
+  full_max_tokens: 1200
+---
+
+<!-- L1: SUMMARY -->
+- Always propagate context.Context.
+- Wrap errors with %w.
+
+<!-- L2: FULL -->
+## Full Guide
+Detailed Go guidelines here.
+`
+	_ = os.WriteFile(filepath.Join(goSkillDir, "SKILL.md"), []byte(skillMD), 0o644)
+
+	catalog, errs := LoadFromDir(dir, "global")
+	if len(errs) > 0 {
+		t.Fatalf("unexpected load errors: %v", errs)
+	}
+	if len(catalog) != 1 {
+		t.Fatalf("expected 1 skill, got %d", len(catalog))
+	}
+	sk := catalog[0]
+	if sk.L1Summary != "- Always propagate context.Context.\n- Wrap errors with %w." {
+		t.Fatalf("unexpected L1 summary: %q", sk.L1Summary)
+	}
+	if _, ok := sk.L3Refs["grpc.md"]; !ok {
+		t.Fatalf("expected L3 ref grpc.md")
+	}
+
+	m := map[string]Skill{sk.Meta.ID: sk}
+	fp := repo.StackFingerprint{
+		Languages:    []string{"go"},
+		Manifests:    []string{"go.mod"},
+		Dependencies: map[string]string{"google.golang.org/grpc": "v1.67.0"},
+	}
+	matches := Route(m, fp, "refactor grpc auth", "")
+	if len(matches) != 1 || matches[0].Score <= 0 {
+		t.Fatalf("expected positive match, got %+v", matches)
+	}
+}

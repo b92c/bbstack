@@ -1,0 +1,7 @@
+{
+  "session_id": "claude-sess-001",
+  "transcript_path": "/tmp/claude-transcript.jsonl",
+  "cwd": "/Users/dev/work/payments-api",
+  "hook_event_name": "SessionStart",
+  "source": "startup"
+}
