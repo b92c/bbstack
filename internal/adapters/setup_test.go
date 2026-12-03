@@ -40,3 +40,37 @@ func TestSetupAgent_PreservesExistingKeysAndIdempotent(t *testing.T) {
 		t.Fatalf("expected backup file: %v", err)
 	}
 }
+
+func TestSetupGemini_PreservesExistingSessionStartHooks(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	geminiSettings := filepath.Join(fakeHome, ".gemini", "settings.json")
+	_ = os.MkdirAll(filepath.Dir(geminiSettings), 0o700)
+	_ = os.WriteFile(geminiSettings, []byte(`{
+		"hooks": {
+			"SessionStart": [
+				{"name": "existing-user-hook", "type": "command", "command": "echo hi"}
+			]
+		}
+	}`), 0o600)
+
+	if _, err := SetupAgent(AgentGemini, "/path/with space/bbstack"); err != nil {
+		t.Fatalf("SetupAgent gemini: %v", err)
+	}
+	// Run twice to verify idempotency
+	if _, err := SetupAgent(AgentGemini, "/path/with space/bbstack"); err != nil {
+		t.Fatalf("SetupAgent gemini 2nd run: %v", err)
+	}
+
+	b, _ := os.ReadFile(geminiSettings)
+	var parsed map[string]any
+	if err := json.Unmarshal(b, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	hooks := parsed["hooks"].(map[string]any)
+	ss := hooks["SessionStart"].([]any)
+	if len(ss) != 2 {
+		t.Fatalf("expected 2 SessionStart hooks (existing + bbstack), got %d: %v", len(ss), ss)
+	}
+}

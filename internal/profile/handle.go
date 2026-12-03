@@ -41,7 +41,11 @@ func (h *Handle) OverridesDir() string {
 	if h.quarantined {
 		return ""
 	}
-	return h.paths.ProfileOverridesDir(h.name)
+	dir := filepath.Clean(h.paths.ProfileOverridesDir(h.name))
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		return realDir
+	}
+	return dir
 }
 
 // OverrideFileForRepo returns a path-traversal-safe override markdown path for the given repo identity.
@@ -50,6 +54,9 @@ func (h *Handle) OverrideFileForRepo(id repo.Identity) (string, error) {
 		return "", fmt.Errorf("profile is quarantined (%s): overrides disabled", h.reason)
 	}
 	dir := filepath.Clean(h.paths.ProfileOverridesDir(h.name))
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = realDir
+	}
 	slugSource := id.CanonicalRemote
 	if slugSource == "" {
 		slugSource = id.DisplayName

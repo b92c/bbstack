@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/b92c/bbstack/internal/dream"
+	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/storage"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -15,6 +16,7 @@ import (
 
 type ReviewModel struct {
 	ctx       context.Context
+	handle    *profile.Handle
 	store     *storage.Store
 	proposals []dream.PromotionProposal
 	idx       int
@@ -22,13 +24,14 @@ type ReviewModel struct {
 	done      bool
 }
 
-func RunReviewTUI(ctx context.Context, st *storage.Store, props []dream.PromotionProposal) error {
+func RunReviewTUI(ctx context.Context, h *profile.Handle, st *storage.Store, props []dream.PromotionProposal) error {
 	if len(props) == 0 {
 		fmt.Println("No pending promotion proposals to review.")
 		return nil
 	}
 	p := tea.NewProgram(ReviewModel{
 		ctx:       ctx,
+		handle:    h,
 		store:     st,
 		proposals: props,
 	})
@@ -47,7 +50,7 @@ func (m ReviewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "a":
 			prop := m.proposals[m.idx]
-			if err := dream.ApplyPromotion(m.ctx, m.store, prop); err != nil {
+			if err := dream.ApplyPromotion(m.ctx, m.handle, m.store, prop); err != nil {
 				m.statusMsg = "Error: " + err.Error()
 			} else {
 				m.statusMsg = "Approved & patched: " + prop.TargetSkillPath

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -91,12 +92,11 @@ func newDreamCmd() *cobra.Command {
 				return err
 			}
 			defer func() { _ = st.Close() }()
-			_ = h
-			props, err := loadPendingProposals(st)
+			props, err := loadPendingProposals(cmd.Context(), st)
 			if err != nil {
 				return err
 			}
-			return tui.RunReviewTUI(cmd.Context(), st, props)
+			return tui.RunReviewTUI(cmd.Context(), h, st, props)
 		},
 	}
 	reviewCmd.Flags().StringVar(&profileName, "profile", "", "Profile name")
@@ -135,8 +135,8 @@ func newDreamCmd() *cobra.Command {
 	return cmd
 }
 
-func loadPendingProposals(st *storage.Store) ([]dream.PromotionProposal, error) {
-	rows, err := st.Reader().Query(`
+func loadPendingProposals(ctx context.Context, st *storage.Store) ([]dream.PromotionProposal, error) {
+	rows, err := st.Reader().QueryContext(ctx, `
 		SELECT proposal_id, learning_id, target_skill_path, proposed_diff, rationale, status
 		FROM promotion_proposals WHERE status = 'pending' ORDER BY created_at ASC
 	`)

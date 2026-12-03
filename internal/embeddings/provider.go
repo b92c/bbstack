@@ -13,10 +13,21 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var safeModelIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+
+// ValidateModelID rejects path traversal and invalid model identifiers.
+func ValidateModelID(id string) error {
+	if !safeModelIDRe.MatchString(id) || strings.Contains(id, "..") {
+		return fmt.Errorf("invalid model id %q", id)
+	}
+	return nil
+}
 
 type ModelSpec struct {
 	ID          string `json:"id"`
@@ -139,7 +150,16 @@ func (l *LazyLocalEmbedder) Dims() int       { return 384 }
 
 func (l *LazyLocalEmbedder) ensureLoaded() error {
 	l.once.Do(func() {
-		modelFile := filepath.Join(l.cacheDir, l.modelID+".bin")
+		if err := ValidateModelID(l.modelID); err != nil {
+			l.initErr = err
+			return
+		}
+		cleanCache := filepath.Clean(l.cacheDir)
+		modelFile := filepath.Clean(filepath.Join(cleanCache, l.modelID+".bin"))
+		if !strings.HasPrefix(modelFile, cleanCache+string(filepath.Separator)) {
+			l.initErr = fmt.Errorf("model path escapes cache dir")
+			return
+		}
 		info, err := os.Stat(modelFile)
 		if err != nil || info.Size() == 0 {
 			l.initErr = fmt.Errorf("local model %q not pulled (run 'bbstack models pull %s')", l.modelID, l.modelID)

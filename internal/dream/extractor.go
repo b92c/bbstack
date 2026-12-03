@@ -82,6 +82,7 @@ func RunConsolidation(ctx context.Context, h *profile.Handle, eng *retrieval.Eng
 
 	// Stage 2: Ground-Truth Correlator + Prompt Assembly (with 2nd DLP pass)
 	validIDs := make(map[string]bool)
+	allowedTargets := make(map[string]bool)
 	var promptSB strings.Builder
 	signals := make(map[string]GroundTruthSignal)
 
@@ -103,6 +104,7 @@ func RunConsolidation(ctx context.Context, h *profile.Handle, eng *retrieval.Eng
 		if len(neighbors) > 0 {
 			promptSB.WriteString("EXISTING_NEIGHBORS:\n")
 			for _, n := range neighbors {
+				allowedTargets[n.LearningID] = true
 				fmt.Fprintf(&promptSB, "- %s: %s (%s)\n", n.LearningID, n.Title, n.Kind)
 			}
 		}
@@ -128,8 +130,9 @@ func RunConsolidation(ctx context.Context, h *profile.Handle, eng *retrieval.Eng
 		case "DISCARD_NOISE":
 			continue
 		case "CREATE_NEW":
+			// Restrict LLM-extracted candidates from untrusted session summaries to repo scope
 			repoID := ""
-			if cand.Scope == "repo" && len(sessions) > 0 {
+			if len(sessions) > 0 {
 				repoID = sessions[0].RepoID
 			}
 			initialScore := 55.0
@@ -139,7 +142,7 @@ func RunConsolidation(ctx context.Context, h *profile.Handle, eng *retrieval.Eng
 				}
 			}
 			_, err := st.SaveLearning(ctx, storage.Learning{
-				Scope:          cand.Scope,
+				Scope:          "repo",
 				RepoID:         repoID,
 				Kind:           cand.Kind,
 				Title:          cand.Title,
@@ -154,7 +157,7 @@ func RunConsolidation(ctx context.Context, h *profile.Handle, eng *retrieval.Eng
 				summary.LearningsCreated++
 			}
 		case "REINFORCE", "MERGE_INTO":
-			if cand.TargetLearningID != "" {
+			if cand.TargetLearningID != "" && allowedTargets[cand.TargetLearningID] {
 				w := 5.0
 				if len(cand.Citations) > 0 {
 					if sig, ok := signals[cand.Citations[0].SourceID]; ok && sig.Weight != 0 {
@@ -166,10 +169,15 @@ func RunConsolidation(ctx context.Context, h *profile.Handle, eng *retrieval.Eng
 				}
 			}
 		case "CONTRADICT":
-			if cand.TargetLearningID != "" {
+			if cand.TargetLearningID != "" && allowedTargets[cand.TargetLearningID] {
 				_ = st.AddEvidence(ctx, cand.TargetLearningID, "", "", "git_reverted", -20.0, cand.Content)
+				repoID := ""
+				if len(sessions) > 0 {
+					repoID = sessions[0].RepoID
+				}
 				newL, err := st.SaveLearning(ctx, storage.Learning{
-					Scope:      cand.Scope,
+					Scope:      "repo",
+					RepoID:     repoID,
 					Kind:       cand.Kind,
 					Title:      cand.Title,
 					Content:    cand.Content,

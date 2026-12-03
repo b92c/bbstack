@@ -80,8 +80,14 @@ func StagePromotionProposals(ctx context.Context, h *profile.Handle, st *storage
 	return staged, nil
 }
 
-// ApplyPromotion validates the patched SKILL.md in memory before atomic write (Guardrail 9).
-func ApplyPromotion(ctx context.Context, st *storage.Store, prop PromotionProposal) error {
+// ApplyPromotion validates target path containment and the patched SKILL.md in memory before atomic write (Guardrail 9).
+func ApplyPromotion(ctx context.Context, h *profile.Handle, st *storage.Store, prop PromotionProposal) error {
+	if h == nil || h.IsQuarantined() {
+		return fmt.Errorf("promotion refused: profile is quarantined")
+	}
+	if err := validateSkillTargetPath(h, prop.TargetSkillPath); err != nil {
+		return err
+	}
 	raw, err := os.ReadFile(prop.TargetSkillPath)
 	if err != nil {
 		return fmt.Errorf("read target skill %s: %w", prop.TargetSkillPath, err)
@@ -137,4 +143,30 @@ func ApplyPromotion(ctx context.Context, st *storage.Store, prop PromotionPropos
 		_, err = tx.ExecContext(ctx, `UPDATE learnings SET status = 'promoted', updated_at = ? WHERE learning_id = ?`, now, prop.LearningID)
 		return err
 	})
+}
+
+func validateSkillTargetPath(h *profile.Handle, target string) error {
+	cleanTarget := filepath.Clean(target)
+	if realTarget, err := filepath.EvalSymlinks(cleanTarget); err == nil {
+		cleanTarget = realTarget
+	} else if realDir, err := filepath.EvalSymlinks(filepath.Dir(cleanTarget)); err == nil {
+		cleanTarget = filepath.Join(realDir, filepath.Base(cleanTarget))
+	}
+	if filepath.Base(cleanTarget) != "SKILL.md" && !strings.HasSuffix(cleanTarget, ".md") {
+		return fmt.Errorf("invalid target skill filename %q", target)
+	}
+	allowedRoots := []string{
+		h.Paths().SkillsDir(),
+		h.Paths().ProfileSkillsDir(h.Name()),
+	}
+	for _, root := range allowedRoots {
+		cleanRoot := filepath.Clean(root)
+		if realRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+			cleanRoot = realRoot
+		}
+		if strings.HasPrefix(cleanTarget, cleanRoot+string(filepath.Separator)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("target skill path %q escapes allowed skills directories", target)
 }

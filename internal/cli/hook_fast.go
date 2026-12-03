@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/b92c/bbstack/internal/compiler"
 	"github.com/b92c/bbstack/internal/config"
@@ -45,12 +46,13 @@ func RunHookFastPath(args []string, captureHandler HookHandler) error {
 		if err != nil {
 			return nil
 		}
-		ctx := context.Background()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
 		id, err := repo.ResolveIdentity(ctx, cwd)
 		if err != nil {
 			return nil
 		}
-		h, err := res.Resolve("", id)
+		h, err := res.ResolveAuto(id)
 		if err != nil {
 			return nil
 		}
@@ -59,11 +61,7 @@ func RunHookFastPath(args []string, captureHandler HookHandler) error {
 		matches := skills.Route(cat, fp, "", "")
 		l0 := compiler.BuildL0Only(h, id, fp, matches)
 
-		if captureHandler != nil {
-			_ = captureHandler(ctx, agent, event, payload)
-		}
-
-		// Output L0 context in agent-compatible format
+		// Emit L0 context to stdout BEFORE invoking captureHandler so terminal startup never waits on SQLite capture
 		if agent == "claude" {
 			out, _ := json.Marshal(map[string]any{
 				"hookSpecificOutput": map[string]any{
@@ -74,6 +72,12 @@ func RunHookFastPath(args []string, captureHandler HookHandler) error {
 			fmt.Println(string(out))
 		} else {
 			fmt.Println(l0)
+		}
+
+		if captureHandler != nil {
+			capCtx, capCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			_ = captureHandler(capCtx, agent, event, payload)
+			capCancel()
 		}
 		return nil
 	}

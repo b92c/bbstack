@@ -255,6 +255,9 @@ func newModelsCmd() *cobra.Command {
 		Short: "Delete a downloaded local model",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := embeddings.ValidateModelID(args[0]); err != nil {
+				return err
+			}
 			paths, err := config.ResolvePaths()
 			if err != nil {
 				return err
@@ -273,6 +276,9 @@ func newModelsCmd() *cobra.Command {
 		Short: "Benchmark local embedding latency",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := embeddings.ValidateModelID(args[0]); err != nil {
+				return err
+			}
 			paths, err := config.ResolvePaths()
 			if err != nil {
 				return err

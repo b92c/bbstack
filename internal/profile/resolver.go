@@ -33,6 +33,12 @@ func NewResolver(paths config.Paths, global config.GlobalConfig) (*Resolver, err
 	}, nil
 }
 
+// ResolveAuto determines the active profile strictly from repo identity (ignoring BBSTACK_PROFILE).
+// Used by passive hooks and MCP session pinning to prevent untrusted .env/direnv overrides.
+func (r *Resolver) ResolveAuto(id repo.Identity) (*Handle, error) {
+	return r.resolveInternal("", id)
+}
+
 // Resolve determines the active profile deterministically:
 // 1. explicitProfile (flag or BBSTACK_PROFILE)
 // 2. git_remotes match
@@ -42,6 +48,10 @@ func (r *Resolver) Resolve(explicitProfile string, id repo.Identity) (*Handle, e
 	if explicitProfile == "" {
 		explicitProfile = os.Getenv("BBSTACK_PROFILE")
 	}
+	return r.resolveInternal(explicitProfile, id)
+}
+
+func (r *Resolver) resolveInternal(explicitProfile string, id repo.Identity) (*Handle, error) {
 	if explicitProfile != "" {
 		cfg, ok := r.configs[explicitProfile]
 		if !ok {

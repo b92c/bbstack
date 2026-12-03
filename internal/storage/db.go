@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,19 +50,43 @@ func Open(h *profile.Handle) (*Store, error) {
 		return nil, err
 	}
 
-	basePRAGMAs := "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)"
-	keyPrefix := ""
+	q := url.Values{}
 	if h.Config().Encryption.Enabled && h.Config().Encryption.KeyRef != "" {
-		// Optional AES-XTS encryption at rest via ncruces/go-sqlite3/vfs/xts
+		// Optional AES-XTS encryption at rest via ncruces/go-sqlite3/vfs/xts (must come before other PRAGMAs)
 		if envKey, ok := strings.CutPrefix(h.Config().Encryption.KeyRef, "env:"); ok {
 			if secret := os.Getenv(envKey); secret != "" {
-				keyPrefix = fmt.Sprintf("vfs=xts&_pragma=textkey(%s)&", secret)
+				q.Add("vfs", "xts")
+				q.Add("_pragma", "textkey('"+strings.ReplaceAll(secret, "'", "''")+"')")
 			}
 		}
 	}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "synchronous(NORMAL)")
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "cache_size(-16000)")
 
-	writerDSN := fmt.Sprintf("file:%s?%s_txlock=immediate&%s", dbPath, keyPrefix, basePRAGMAs)
-	readerDSN := fmt.Sprintf("file:%s?%s%s&_pragma=query_only(ON)", dbPath, keyPrefix, basePRAGMAs)
+	u := &url.URL{Scheme: "file", Path: dbPath}
+	wq := url.Values{}
+	for k, vals := range q {
+		for _, v := range vals {
+			wq.Add(k, v)
+		}
+	}
+	wq.Set("_txlock", "immediate")
+	u.RawQuery = wq.Encode()
+	writerDSN := u.String()
+
+	rq := url.Values{}
+	for k, vals := range q {
+		for _, v := range vals {
+			rq.Add(k, v)
+		}
+	}
+	rq.Add("_pragma", "query_only(ON)")
+	u.RawQuery = rq.Encode()
+	readerDSN := u.String()
 
 	writerDB, err := sql.Open("sqlite3", writerDSN)
 	if err != nil {
@@ -163,13 +188,14 @@ func sleepWithJitter(attempt int) {
 }
 
 func runMigrations(db *sql.DB, backupsDir, dbPath string) error {
+	const latestSchemaVersion = 1
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
 	var current int
 	_ = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current)
-	if current >= 1 {
+	if current >= latestSchemaVersion {
 		return nil
 	}
 	// Create backup if DB already had data prior to migration

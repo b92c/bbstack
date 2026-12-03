@@ -72,4 +72,42 @@ func TestStore_QuarantineRefusedAndDLPRedactedAndFTS5Sanitized(t *testing.T) {
 	if err != nil || len(top) != 1 {
 		t.Fatalf("TopLearningsForContext: err=%v len=%d", err, len(top))
 	}
+
+	// SanitizeFTS5Query edge cases
+	for _, q := range []string{"NOT", "AND foo", "foo OR", "{}[]~,", `unbalanced "quote`} {
+		if _, err := st.SearchFTS5(ctx, q, "", 5); err != nil {
+			t.Fatalf("SearchFTS5(%q) failed: %v", q, err)
+		}
+	}
+
+	// AddEvidence: +10.0 cap on agent_applied + floor of 50.0 on verified/pinned agent_contradicted
+	for i := 0; i < 15; i++ {
+		if err := st.AddEvidence(ctx, saved.LearningID, "", "", "agent_applied", 2.0, "helpful"); err != nil {
+			t.Fatalf("AddEvidence agent_applied: %v", err)
+		}
+	}
+	gotL, _ := st.GetLearning(ctx, saved.LearningID)
+	if gotL.Score > 90.0 {
+		t.Fatalf("expected agent_applied capped at +10 (80 -> <=90), got %.1f", gotL.Score)
+	}
+	for i := 0; i < 5; i++ {
+		_ = st.AddEvidence(ctx, saved.LearningID, "", "", "agent_contradicted", -25.0, "wrong")
+	}
+	gotL2, _ := st.GetLearning(ctx, saved.LearningID)
+	if gotL2.Score < 50.0 {
+		t.Fatalf("expected verified learning floored at 50.0 on agent_contradicted, got %.1f", gotL2.Score)
+	}
+
+	// AES-XTS encryption with special DSN characters in secret
+	t.Setenv("BBSTACK_XTS_TEST_KEY", "s3cr3t&)#'?%key_value!")
+	xtsCfg := config.DefaultProfileConfig("personal")
+	xtsCfg.Encryption = config.EncryptionConfig{Enabled: true, KeyRef: "env:BBSTACK_XTS_TEST_KEY"}
+	_ = config.SaveProfile(paths, xtsCfg)
+	resXTS, _ := profile.NewResolver(paths, g)
+	pHandle, _ := resXTS.Resolve("personal", repo.Identity{RepoID: "p1", RootPath: tmp})
+	xtsSt, err := Open(pHandle)
+	if err != nil {
+		t.Fatalf("Open encrypted store with special chars in secret: %v", err)
+	}
+	_ = xtsSt.Close()
 }

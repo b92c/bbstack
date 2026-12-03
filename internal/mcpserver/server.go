@@ -61,6 +61,16 @@ func New(opts Options) *Server {
 	if ver == "" {
 		ver = "0.1.0"
 	}
+	// Pin session profile at startup if not explicitly locked via --profile (prevents cross-profile repo_path pivot).
+	if opts.LockedProfile == "" && opts.Resolver != nil {
+		if wd, err := os.Getwd(); err == nil {
+			if id, err := repo.ResolveIdentity(context.Background(), wd); err == nil {
+				if h, err := opts.Resolver.ResolveAuto(id); err == nil && !h.IsQuarantined() {
+					opts.LockedProfile = h.Name()
+				}
+			}
+		}
+	}
 	s := &Server{
 		opts: opts,
 		mcp: mcp.NewServer(&mcp.Implementation{
@@ -100,10 +110,10 @@ func (s *Server) resolveRepoAndHandle(ctx context.Context, repoPath string) (rep
 		return repo.Identity{}, nil, err
 	}
 	if s.opts.LockedProfile != "" {
-		// Also verify the repo itself doesn't belong to a *different* profile when pinned.
-		natural, nErr := s.opts.Resolver.Resolve("", id)
-		if nErr == nil && !natural.IsQuarantined() && natural.Name() != s.opts.LockedProfile {
-			return repo.Identity{}, nil, fmt.Errorf("policy violation: repo %q belongs to profile %q, not locked session profile %q", id.DisplayName, natural.Name(), s.opts.LockedProfile)
+		// Reject both cross-profile pivots AND quarantined/unmatched repos when session is locked.
+		natural, nErr := s.opts.Resolver.ResolveAuto(id)
+		if nErr != nil || natural.IsQuarantined() || natural.Name() != s.opts.LockedProfile {
+			return repo.Identity{}, nil, fmt.Errorf("policy violation: repo %q (resolved=%q, quarantined=%v) is not permitted in locked profile %q", id.DisplayName, natural.Name(), natural.IsQuarantined(), s.opts.LockedProfile)
 		}
 	}
 	return id, h, nil
