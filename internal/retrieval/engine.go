@@ -19,6 +19,7 @@ import (
 // Engine performs hybrid retrieval (FTS5 BM25 + pure-Go cosine scan + RRF) isolated per *profile.Handle.
 type Engine struct {
 	mu       sync.RWMutex
+	wg       sync.WaitGroup
 	stores   map[string]*storage.Store
 	vecCache map[string]map[string][]float32 // profile -> learning_id -> vec
 	embedder embeddings.Embedder
@@ -36,6 +37,7 @@ func NewEngine(embedder embeddings.Embedder) *Engine {
 }
 
 func (e *Engine) Close() {
+	e.wg.Wait()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, st := range e.stores {
@@ -217,8 +219,10 @@ func (e *Engine) RecordEvent(ctx context.Context, h *profile.Handle, id repo.Ide
 		return mcpserver.RecordEventResult{EventID: evID, RedactedRules: rules}, err
 	}
 
-	// Index embedding asynchronously without blocking caller
+	// Index embedding asynchronously without blocking caller (tracked by WaitGroup for clean Close)
+	e.wg.Add(1)
 	go func(profileName, lrnID, text string) {
+		defer e.wg.Done()
 		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		if vec, err := e.embedder.Embed(bgCtx, text); err == nil && len(vec) > 0 {

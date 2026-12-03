@@ -161,7 +161,7 @@ func (c *HTTPClient) callGemini(ctx context.Context, sys, usr string) (string, U
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com"
 	}
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", strings.TrimRight(base, "/"), c.Provider.Model, c.APIKey)
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", strings.TrimRight(base, "/"), c.Provider.Model)
 	payload, _ := json.Marshal(map[string]any{
 		"systemInstruction": map[string]any{"parts": []map[string]string{{"text": sys}}},
 		"contents":          []map[string]any{{"role": "user", "parts": []map[string]string{{"text": usr}}}},
@@ -172,6 +172,9 @@ func (c *HTTPClient) callGemini(ctx context.Context, sys, usr string) (string, U
 		return "", Usage{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("x-goog-api-key", c.APIKey)
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return "", Usage{}, err

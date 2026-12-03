@@ -47,7 +47,7 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 	if err != nil {
 		return nil
 	}
-	h, err := res.Resolve("", id)
+	h, err := res.ResolveAuto(id)
 	if err != nil || h.IsQuarantined() {
 		return nil
 	}
@@ -99,6 +99,9 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 			rawSummary = string(payload)
 		}
 		san := st.Redactor().Sanitize(rawSummary)
+		if san.Blocked {
+			return fmt.Errorf("session summary blocked by DLP policy (rules=%v)", san.RedactedRules)
+		}
 		return st.WithWriteTx(ctx, func(tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `
 				UPDATE sessions

@@ -320,20 +320,47 @@ func (s *Store) DeleteLearningFromSearch(ctx context.Context, learningID string)
 func (s *Store) AddEvidence(ctx context.Context, learningID, sessionID, eventID, signalType string, weight float64, note string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	evID := newID("evd", learningID+"|"+signalType+"|"+now)
-	sanNote := s.redactor.Sanitize(note).Text
+	san := s.redactor.Sanitize(note)
+	if san.Blocked {
+		return fmt.Errorf("evidence note blocked by DLP policy (rules=%v)", san.RedactedRules)
+	}
 	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		effectiveWeight := weight
+		if signalType == "agent_applied" && effectiveWeight > 0 {
+			var existingBoost float64
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(weight), 0) FROM learning_evidence WHERE learning_id = ? AND signal_type = 'agent_applied' AND weight > 0`, learningID).Scan(&existingBoost)
+			rem := 10.0 - existingBoost
+			if rem <= 0 {
+				effectiveWeight = 0
+			} else if effectiveWeight > rem {
+				effectiveWeight = rem
+			}
+		}
+
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO learning_evidence(evidence_id, learning_id, session_id, event_id, signal_type, weight, note, created_at)
 			VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-		`, evID, learningID, nullIfEmpty(sessionID), nullIfEmpty(eventID), signalType, weight, sanNote, now)
+		`, evID, learningID, nullIfEmpty(sessionID), nullIfEmpty(eventID), signalType, effectiveWeight, san.Text, now)
 		if err != nil {
 			return err
 		}
 		posInc, negInc := 0, 0
-		if weight > 0 {
+		if effectiveWeight > 0 {
 			posInc = 1
-		} else if weight < 0 {
+		} else if effectiveWeight < 0 {
 			negInc = 1
+		}
+		// Prevent unverified agent contradictions from zeroing out pinned/verified learnings below 50.0
+		if signalType == "agent_contradicted" {
+			_, err = tx.ExecContext(ctx, `
+				UPDATE learnings
+				SET score = CASE WHEN (pinned = 1 OR status = 'verified') THEN MAX(50.0, score + ?) ELSE MIN(100.0, MAX(0.0, score + ?)) END,
+				    positive_evidence = positive_evidence + ?,
+				    negative_evidence = negative_evidence + ?,
+				    updated_at = ?
+				WHERE learning_id = ?
+			`, effectiveWeight, effectiveWeight, posInc, negInc, now, learningID)
+			return err
 		}
 		_, err = tx.ExecContext(ctx, `
 			UPDATE learnings
@@ -342,7 +369,7 @@ func (s *Store) AddEvidence(ctx context.Context, learningID, sessionID, eventID,
 			    negative_evidence = negative_evidence + ?,
 			    updated_at = ?
 			WHERE learning_id = ?
-		`, weight, posInc, negInc, now, learningID)
+		`, effectiveWeight, posInc, negInc, now, learningID)
 		return err
 	})
 }

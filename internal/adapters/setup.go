@@ -52,12 +52,13 @@ func setupClaude(home, bin string) ([]string, error) {
 	}
 	modified = append(modified, mcpFile)
 
+	qBin := shellQuote(bin)
 	settingsFile := filepath.Join(home, ".claude", "settings.json")
 	if err := EditJSONFile(settingsFile, func(root map[string]any) error {
 		hooks := EnsureMap(root, "hooks")
-		upsertClaudeHook(hooks, "SessionStart", bin+" hook claude session-start")
-		upsertClaudeHook(hooks, "PostToolUse", bin+" hook claude post-tool")
-		upsertClaudeHook(hooks, "Stop", bin+" hook claude stop")
+		upsertClaudeHook(hooks, "SessionStart", qBin+" hook claude session-start")
+		upsertClaudeHook(hooks, "PostToolUse", qBin+" hook claude post-tool")
+		upsertClaudeHook(hooks, "Stop", qBin+" hook claude stop")
 		return nil
 	}); err != nil {
 		return nil, err
@@ -96,6 +97,7 @@ func upsertClaudeHook(hooks map[string]any, eventName, command string) {
 }
 
 func setupGemini(home, bin string) ([]string, error) {
+	qBin := shellQuote(bin)
 	settingsFile := filepath.Join(home, ".gemini", "settings.json")
 	if err := EditJSONFile(settingsFile, func(root map[string]any) error {
 		servers := EnsureMap(root, "mcpServers")
@@ -104,18 +106,43 @@ func setupGemini(home, bin string) ([]string, error) {
 			"args":    []string{"mcp", "serve"},
 		}
 		hooks := EnsureMap(root, "hooks")
-		hooks["SessionStart"] = []any{
-			map[string]any{
-				"name":    "bbstack-session-start",
-				"type":    "command",
-				"command": bin + " hook gemini session-start",
-			},
-		}
+		upsertGeminiHook(hooks, "SessionStart", "bbstack-session-start", qBin+" hook gemini session-start")
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	return []string{settingsFile}, nil
+}
+
+func upsertGeminiHook(hooks map[string]any, eventName, hookName, command string) {
+	rawList, _ := hooks[eventName].([]any)
+	for _, entry := range rawList {
+		m, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		cmd, _ := m["command"].(string)
+		if name == hookName || strings.Contains(cmd, "bbstack hook gemini") {
+			m["name"] = hookName
+			m["type"] = "command"
+			m["command"] = command
+			return
+		}
+	}
+	rawList = append(rawList, map[string]any{
+		"name":    hookName,
+		"type":    "command",
+		"command": command,
+	})
+	hooks[eventName] = rawList
+}
+
+func shellQuote(s string) string {
+	if !strings.ContainsAny(s, " \t'\"\\$`!&|;()<>*?[]{}~") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 func setupOpenCode(home, bin string) ([]string, error) {

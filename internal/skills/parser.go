@@ -104,13 +104,22 @@ func discoverL3Refs(skillPath string) map[string]string {
 		return refs
 	}
 	refDir := filepath.Join(filepath.Dir(skillPath), "references")
-	entries, err := os.ReadDir(refDir)
+	realRefDir, err := filepath.EvalSymlinks(refDir)
+	if err != nil {
+		return refs
+	}
+	entries, err := os.ReadDir(realRefDir)
 	if err != nil {
 		return refs
 	}
 	for _, e := range entries {
 		if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
-			refs[e.Name()] = filepath.Join(refDir, e.Name())
+			candidate := filepath.Join(realRefDir, e.Name())
+			if realCand, err := filepath.EvalSymlinks(candidate); err == nil {
+				if strings.HasPrefix(realCand, realRefDir+string(filepath.Separator)) {
+					refs[e.Name()] = realCand
+				}
+			}
 		}
 	}
 	return refs
