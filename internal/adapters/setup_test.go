@@ -74,3 +74,28 @@ func TestSetupGemini_PreservesExistingSessionStartHooks(t *testing.T) {
 		t.Fatalf("expected 2 SessionStart hooks (existing + bbstack), got %d: %v", len(ss), ss)
 	}
 }
+
+func TestSetupAgent_RejectsNewlineRelativeAndBackupSymlink(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	if _, err := SetupAgent(AgentClaude, "/tmp/bad\nbin"); err == nil {
+		t.Fatal("expected newline in bin path to be rejected")
+	}
+	if _, err := SetupAgent(AgentClaude, "bin/bbstack"); err == nil {
+		t.Fatal("expected relative bin path to be rejected")
+	}
+
+	// Dangling .bbstack.bak symlink must not be followed
+	claudeJSON := filepath.Join(fakeHome, ".claude.json")
+	_ = os.WriteFile(claudeJSON, []byte(`{"theme":"dark"}`), 0o600)
+	targetEvil := filepath.Join(fakeHome, "evil-target.txt")
+	_ = os.Symlink(targetEvil, claudeJSON+".bbstack.bak")
+
+	if _, err := SetupAgent(AgentClaude, "/usr/local/bin/bbstack"); err != nil {
+		t.Fatalf("SetupAgent with pre-existing dangling .bak symlink: %v", err)
+	}
+	if _, err := os.Stat(targetEvil); err == nil {
+		t.Fatal("EditJSONFile wrote backup through dangling .bbstack.bak symlink!")
+	}
+}

@@ -24,9 +24,25 @@ func newSetupCmd() *cobra.Command {
 				if exe, err := os.Executable(); err == nil {
 					binPath = exe
 				} else {
-					binPath = "bbstack"
+					return fmt.Errorf("cannot determine executable path; pass --bin /abs/path/to/bbstack")
 				}
 			}
+			absBin, err := filepath.Abs(binPath)
+			if err != nil {
+				return fmt.Errorf("resolve --bin %q: %w", binPath, err)
+			}
+			realBin, err := filepath.EvalSymlinks(absBin)
+			if err != nil {
+				return fmt.Errorf("bbstack binary %q not accessible: %w", absBin, err)
+			}
+			info, err := os.Stat(realBin)
+			if err != nil {
+				return fmt.Errorf("bbstack binary %q not found: %w", realBin, err)
+			}
+			if info.IsDir() || !info.Mode().IsRegular() {
+				return fmt.Errorf("bbstack binary %q must be a regular file", realBin)
+			}
+			binPath = realBin
 			var targets []adapters.AgentName
 			switch strings.ToLower(args[0]) {
 			case "all":
@@ -84,7 +100,7 @@ func newDoctorCmd() *cobra.Command {
 			// Check if profiles/work is tracked in a non-private/personal git repo
 			workDir := filepath.Join(paths.ProfilesConfigDir(), "work")
 			if remote, err := repo.RunGit(cmd.Context(), paths.ConfigDir, "remote", "get-url", "origin"); err == nil && remote != "" {
-				if out, err := repo.RunGit(cmd.Context(), paths.ConfigDir, "ls-files", workDir); err == nil && out != "" {
+				if out, err := repo.RunGit(cmd.Context(), paths.ConfigDir, "ls-files", "--", workDir); err == nil && out != "" {
 					fmt.Printf("[FAIL] profiles/work is tracked in git repo (%s)!\n", remote)
 					issues++
 				} else {

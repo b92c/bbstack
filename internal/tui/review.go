@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/b92c/bbstack/internal/dream"
 	"github.com/b92c/bbstack/internal/profile"
@@ -84,21 +86,41 @@ func (m *ReviewModel) advance() {
 	}
 }
 
+var ansiEscapeRe = regexp.MustCompile(`\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])`)
+
+// sanitizeTerminalText strips ANSI/OSC escape sequences and unsafe control characters (except \n and \t).
+func sanitizeTerminalText(s string) string {
+	stripped := ansiEscapeRe.ReplaceAllString(s, "")
+	var sb strings.Builder
+	sb.Grow(len(stripped))
+	for _, r := range stripped {
+		if r == '\n' || r == '\t' {
+			sb.WriteRune(r)
+			continue
+		}
+		if r == '\r' || unicode.IsControl(r) {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
 func (m ReviewModel) View() string {
 	if m.done {
-		return m.statusMsg + "\nReview session complete.\n"
+		return sanitizeTerminalText(m.statusMsg) + "\nReview session complete.\n"
 	}
 	prop := m.proposals[m.idx]
 	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63"))
 	var sb strings.Builder
 	sb.WriteString(titleStyle.Render(fmt.Sprintf("bbstack dream review (%d/%d)", m.idx+1, len(m.proposals))))
 	sb.WriteString("\n\n")
-	fmt.Fprintf(&sb, "Target:    %s\n", prop.TargetSkillPath)
-	fmt.Fprintf(&sb, "Rationale: %s\n\n", prop.Rationale)
-	sb.WriteString(prop.ProposedDiff)
+	fmt.Fprintf(&sb, "Target:    %s\n", sanitizeTerminalText(prop.TargetSkillPath))
+	fmt.Fprintf(&sb, "Rationale: %s\n\n", sanitizeTerminalText(prop.Rationale))
+	sb.WriteString(sanitizeTerminalText(prop.ProposedDiff))
 	sb.WriteString("\n\n[a] Approve & Patch   [r] Reject   [s] Skip   [q] Quit\n")
 	if m.statusMsg != "" {
-		sb.WriteString("\n" + m.statusMsg + "\n")
+		sb.WriteString("\n" + sanitizeTerminalText(m.statusMsg) + "\n")
 	}
 	return sb.String()
 }

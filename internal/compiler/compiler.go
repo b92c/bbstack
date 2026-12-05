@@ -2,10 +2,12 @@ package compiler
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/repo"
 	"github.com/b92c/bbstack/internal/skills"
@@ -122,44 +124,57 @@ func Compile(req CompileRequest) CompileResult {
 		Reason: "bootstrap_always",
 	})
 
-	// 2. Locked compliance/security skills (mandatory reservation)
+	// 2. Locked compliance/security skills (only from global layer, capped within TokenBudget)
 	for _, m := range matches {
-		if m.Skill.Meta.Locked {
+		if m.Skill.Meta.Locked && (m.Skill.Layer == "global" || m.Skill.Layer == "") {
 			block := fmt.Sprintf("### [LOCKED] Skill: %s\n%s", m.Skill.Meta.ID, m.Skill.L1Summary)
-			t := skills.EstimateTokens(block)
-			sb.WriteString(block)
-			sb.WriteString("\n\n")
-			used += t
-			res.IncludedItems = append(res.IncludedItems, TraceItem{
-				Layer:  "locked",
-				ID:     m.Skill.Meta.ID,
-				Tokens: t,
-				Reason: "locked_compliance",
-			})
+			appendSection("locked", m.Skill.Meta.ID, block, "locked_compliance")
 		}
 	}
 
 	// 3. External Repo Override (capped at 30% of budget)
 	if !req.Handle.IsQuarantined() {
 		if ovPath, err := req.Handle.OverrideFileForRepo(req.Repo); err == nil {
-			if raw, err := os.ReadFile(ovPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-				maxOvTokens := (budget * 30) / 100
-				ovText := strings.TrimSpace(string(raw))
-				if skills.EstimateTokens(ovText) > maxOvTokens {
-					ovText = truncateChars(ovText, maxOvTokens*4) + "\n...[truncated override]"
+			if info, err := os.Lstat(ovPath); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+				if raw, err := readBoundedFile(ovPath, 64<<10); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+					maxOvTokens := (budget * 30) / 100
+					ovText := strings.TrimSpace(string(raw))
+					if skills.EstimateTokens(ovText) > maxOvTokens {
+						ovText = truncateChars(ovText, maxOvTokens*4) + "\n...[truncated override]"
+					}
+					appendSection("override", filepath.Base(ovPath), "## Repo Override\n"+ovText, "external_override")
 				}
-				appendSection("override", filepath.Base(ovPath), "## Repo Override\n"+ovText, "external_override")
 			}
 		}
 	}
 
-	// 4. Native repo instructions (only when IncludeNativeDocs == true, e.g. export-prompt)
-	if req.IncludeNativeDocs && len(req.Repo.NativeFiles) > 0 {
+	// 4. Native repo instructions (only when IncludeNativeDocs == true and NOT quarantined)
+	if req.IncludeNativeDocs && !req.Handle.IsQuarantined() && len(req.Repo.NativeFiles) > 0 {
+		realRoot := filepath.Clean(req.Repo.RootPath)
+		if r, err := filepath.EvalSymlinks(realRoot); err == nil {
+			realRoot = r
+		}
+		redactor := dlp.NewRedactor(req.Handle.Name(), req.Handle.Config().DLP, req.Handle.Paths().ProfileAuditLogPath(req.Handle.Name()))
 		for _, nf := range req.Repo.NativeFiles {
-			if raw, err := os.ReadFile(filepath.Join(req.Repo.RootPath, nf)); err == nil {
+			if filepath.Base(nf) != nf {
+				continue
+			}
+			cand := filepath.Join(realRoot, nf)
+			info, err := os.Lstat(cand)
+			if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				continue
+			}
+			if realCand, err := filepath.EvalSymlinks(cand); err != nil || !strings.HasPrefix(realCand, realRoot+string(filepath.Separator)) {
+				continue
+			}
+			if raw, err := readBoundedFile(cand, 64<<10); err == nil {
 				content := strings.TrimSpace(string(raw))
 				if content != "" {
-					appendSection("native", nf, fmt.Sprintf("## Native %s\n%s", nf, truncateChars(content, 1600)), "export_prompt_native")
+					san := redactor.Sanitize(content)
+					if san.Blocked {
+						continue
+					}
+					appendSection("native", nf, fmt.Sprintf("## Native %s\n%s", nf, truncateChars(san.Text, 1600)), "export_prompt_native")
 				}
 			}
 		}
@@ -201,7 +216,7 @@ func Compile(req CompileRequest) CompileResult {
 
 	// 6. L1 Skill Summaries within remaining budget
 	for _, m := range matches {
-		if m.Skill.Meta.Locked {
+		if m.Skill.Meta.Locked && (m.Skill.Layer == "global" || m.Skill.Layer == "") {
 			continue
 		}
 		block := fmt.Sprintf("### Skill: %s (%s)\n%s", m.Skill.Meta.ID, strings.Join(m.Reasons, ", "), m.Skill.L1Summary)
@@ -211,6 +226,15 @@ func Compile(req CompileRequest) CompileResult {
 	res.BudgetUsed = used
 	res.Markdown = strings.TrimSpace(sb.String())
 	return res
+}
+
+func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, maxBytes))
 }
 
 // BuildL0Only builds a minimal (< 400 tokens) SessionStart hook payload.

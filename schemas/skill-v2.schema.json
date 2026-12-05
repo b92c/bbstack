@@ -3,6 +3,7 @@
   "title": "bbstack skill v2 frontmatter",
   "type": "object",
   "required": ["schema_version", "id", "name"],
+  "additionalProperties": false,
   "properties": {
     "schema_version": { "type": "integer", "const": 2 },
     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
@@ -15,11 +16,13 @@
     "locked": { "type": "boolean" },
     "match": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "files": { "type": "array", "items": { "type": "string" } },
         "globs": { "type": "array", "items": { "type": "string" } },
         "dependencies": {
           "type": "object",
+          "additionalProperties": false,
           "properties": {
             "any": { "type": "array", "items": { "type": "string" } },
             "all": { "type": "array", "items": { "type": "string" } }
@@ -30,6 +33,7 @@
     },
     "composition": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "requires": { "type": "array", "items": { "type": "string" } },
         "conflicts_with": { "type": "array", "items": { "type": "string" } }
@@ -37,6 +41,7 @@
     },
     "budget": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "summary_max_tokens": { "type": "integer", "minimum": 20 },
         "full_max_tokens": { "type": "integer", "minimum": 50 }

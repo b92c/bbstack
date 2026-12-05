@@ -59,7 +59,7 @@ func TestStore_QuarantineRefusedAndDLPRedactedAndFTS5Sanitized(t *testing.T) {
 	}
 
 	// FTS5 search with punctuation must not throw syntax error
-	hits, err := st.SearchFTS5(ctx, "gorm.Preload N+1", "", 5)
+	hits, err := st.SearchFTS5(ctx, "gorm.Preload N+1", "", "w1", 5)
 	if err != nil {
 		t.Fatalf("SearchFTS5 failed: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestStore_QuarantineRefusedAndDLPRedactedAndFTS5Sanitized(t *testing.T) {
 
 	// SanitizeFTS5Query edge cases
 	for _, q := range []string{"NOT", "AND foo", "foo OR", "{}[]~,", `unbalanced "quote`} {
-		if _, err := st.SearchFTS5(ctx, q, "", 5); err != nil {
+		if _, err := st.SearchFTS5(ctx, q, "", "w1", 5); err != nil {
 			t.Fatalf("SearchFTS5(%q) failed: %v", q, err)
 		}
 	}
@@ -110,4 +110,50 @@ func TestStore_QuarantineRefusedAndDLPRedactedAndFTS5Sanitized(t *testing.T) {
 		t.Fatalf("Open encrypted store with special chars in secret: %v", err)
 	}
 	_ = xtsSt.Close()
+}
+
+func TestStore_EncryptionFailClosedAndFTS5Punctuation(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("BBSTACK_HOME", tmp)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureLayout()
+	g := config.GlobalConfig{Version: 1, UnmatchedPolicy: "quarantine", Profiles: []string{"personal"}}
+	_ = config.SaveGlobal(paths, g)
+
+	// 1. Encryption enabled with empty KeyRef must fail closed
+	pCfg := config.DefaultProfileConfig("personal")
+	pCfg.Encryption = config.EncryptionConfig{Enabled: true, KeyRef: ""}
+	_ = config.SaveProfile(paths, pCfg)
+	res, _ := profile.NewResolver(paths, g)
+	h, _ := res.Resolve("personal", repo.Identity{RepoID: "p1", RootPath: tmp})
+	if _, err := Open(h); err == nil {
+		t.Fatal("expected Open to fail closed when Encryption.Enabled=true and KeyRef is empty")
+	}
+
+	// 2. Encryption enabled with unset env var must fail closed
+	pCfg.Encryption = config.EncryptionConfig{Enabled: true, KeyRef: "env:BBSTACK_MISSING_SECRET_XYZ"}
+	_ = config.SaveProfile(paths, pCfg)
+	res2, _ := profile.NewResolver(paths, g)
+	h2, _ := res2.Resolve("personal", repo.Identity{RepoID: "p1", RootPath: tmp})
+	if _, err := Open(h2); err == nil {
+		t.Fatal("expected Open to fail closed when Encryption env var is unset")
+	}
+
+	// 3. FTS5 punctuation characters must not cause syntax error
+	pCfg.Encryption = config.EncryptionConfig{Enabled: false}
+	_ = config.SaveProfile(paths, pCfg)
+	res3, _ := profile.NewResolver(paths, g)
+	h3, _ := res3.Resolve("personal", repo.Identity{RepoID: "p1", RootPath: tmp})
+	st, err := Open(h3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	for _, q := range []string{`! # $ % & ' ; < = > ? \ | ` + "`", `foo AND NOT bar`, `"""unbalanced`} {
+		if _, err := st.SearchFTS5(ctx, q, "", "p1", 5); err != nil {
+			t.Fatalf("SearchFTS5(%q) failed: %v", q, err)
+		}
+	}
 }

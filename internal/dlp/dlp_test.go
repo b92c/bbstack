@@ -62,3 +62,25 @@ func TestRedactor_DetectsAll50SyntheticSecretsAndPreservesNormalCode(t *testing.
 		}
 	}
 }
+
+func TestRedactor_JSONSecretsAndAuthAndURISchemes(t *testing.T) {
+	audit := filepath.Join(t.TempDir(), "audit.log")
+	r := NewRedactor("work", config.DLPConfig{Enabled: true, Mode: "block_on_match"}, audit)
+
+	cases := []string{
+		`{"api_key":"k9X2mP8qR4vW7zN1cB5tY3jL6"}`,
+		`{"password": "MySuperSecretPassword123!"}`,
+		`{\"aws_secret_access_key\": \"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\"}`,
+		`Authorization: Basic dXNlcjpwYXNzMTIz`,
+		`https://deploy:S3cr3tPass!@registry.internal/repo`,
+		`mongodb+srv://admin:SuperPass99@cluster.mongodb.net/prod`,
+		`rediss://default:RedisSecret12@cache.internal:6379`,
+		`amqps://svc:AmqpSecret99@mq.internal:5671`,
+	}
+	for _, tc := range cases {
+		res := r.Sanitize(tc)
+		if !res.Blocked || len(res.RedactedRules) == 0 {
+			t.Fatalf("expected DLP block_on_match for %q, got %+v", tc, res)
+		}
+	}
+}

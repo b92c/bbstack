@@ -13,7 +13,15 @@ func LoadFromDir(dir, layer string) ([]Skill, []error) {
 	var out []Skill
 	var errs []error
 
-	entries, err := os.ReadDir(dir)
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, []error{err}
+	}
+
+	entries, err := os.ReadDir(realDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -22,29 +30,67 @@ func LoadFromDir(dir, layer string) ([]Skill, []error) {
 	}
 
 	for _, e := range entries {
-		full := filepath.Join(dir, e.Name())
+		full := filepath.Join(realDir, e.Name())
 		if e.IsDir() {
 			candidate := filepath.Join(full, "SKILL.md")
-			if b, err := os.ReadFile(candidate); err == nil {
-				sk, err := ParseAndValidate(candidate, b, layer)
-				if err != nil {
+			realCand, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				if !os.IsNotExist(err) {
 					errs = append(errs, err)
-					continue
 				}
-				out = append(out, sk)
+				continue
 			}
+			if !strings.HasPrefix(realCand, realDir+string(filepath.Separator)) {
+				errs = append(errs, fmt.Errorf("%s: symlink escapes skill directory %q", candidate, realDir))
+				continue
+			}
+			b, err := os.ReadFile(realCand)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			sk, err := ParseAndValidate(realCand, b, layer)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if sk.Meta.ID != e.Name() {
+				errs = append(errs, fmt.Errorf("%s: skill id %q does not match directory name %q", candidate, sk.Meta.ID, e.Name()))
+				continue
+			}
+			if layer != "global" {
+				sk.Meta.Locked = false
+			}
+			out = append(out, sk)
 			continue
 		}
 		if strings.HasSuffix(e.Name(), ".md") {
-			b, err := os.ReadFile(full)
+			realFile, err := filepath.EvalSymlinks(full)
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
-			sk, err := ParseAndValidate(full, b, layer)
+			if !strings.HasPrefix(realFile, realDir+string(filepath.Separator)) {
+				errs = append(errs, fmt.Errorf("%s: symlink escapes skill directory %q", full, realDir))
+				continue
+			}
+			b, err := os.ReadFile(realFile)
 			if err != nil {
 				errs = append(errs, err)
 				continue
+			}
+			sk, err := ParseAndValidate(realFile, b, layer)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			baseID := strings.TrimSuffix(e.Name(), ".md")
+			if sk.Meta.ID != baseID {
+				errs = append(errs, fmt.Errorf("%s: skill id %q does not match filename %q", full, sk.Meta.ID, baseID))
+				continue
+			}
+			if layer != "global" {
+				sk.Meta.Locked = false
 			}
 			out = append(out, sk)
 		}

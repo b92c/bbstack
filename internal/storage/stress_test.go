@@ -52,7 +52,7 @@ func TestStore_ConcurrentWALReadersAndWriters(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for runCtx.Err() == nil {
-				if _, err := st.SearchFTS5(runCtx, "SQLITE_BUSY WAL", "", 5); err != nil && runCtx.Err() == nil {
+				if _, err := st.SearchFTS5(runCtx, "SQLITE_BUSY WAL", "", "stress-1", 5); err != nil && runCtx.Err() == nil {
 					errCount.Add(1)
 				}
 			}

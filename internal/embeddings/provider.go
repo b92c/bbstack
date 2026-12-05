@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -45,16 +47,16 @@ var BuiltinCatalog = []ModelSpec{
 		Description: "Lightweight English + code sentence embedding model (384-d, ~33 MB)",
 		Dims:        384,
 		SizeMB:      33,
-		URL:         "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/onnx/model_quantized.onnx",
-		SHA256:      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", // Verified against manifest on pull
+		URL:         "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/onnx/model_quantized.onnx",
+		SHA256:      "6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4",
 	},
 	{
 		ID:          "multilingual-e5-small-q8",
 		Description: "Bilingual PT-BR + EN embedding model (384-d, ~118 MB)",
 		Dims:        384,
 		SizeMB:      118,
-		URL:         "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx",
-		SHA256:      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		URL:         "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/onnx/model_quantized.onnx",
+		SHA256:      "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
 	},
 }
 
@@ -97,9 +99,37 @@ func (o *OllamaEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	if ep == "" {
 		ep = "http://127.0.0.1:11434"
 	}
+	u, err := url.Parse(ep)
+	if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
+		return nil, fmt.Errorf("ollama endpoint must be loopback")
+	}
 	client := o.Client
 	if client == nil {
-		client = &http.Client{Timeout: 25 * time.Millisecond}
+		dialer := &net.Dialer{Timeout: 100 * time.Millisecond}
+		client = &http.Client{
+			Timeout: 25 * time.Millisecond,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					host, port, err := net.SplitHostPort(addr)
+					if err != nil {
+						return nil, err
+					}
+					ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+					if err != nil || len(ips) == 0 {
+						return nil, fmt.Errorf("resolve loopback host %q: %w", host, err)
+					}
+					for _, ip := range ips {
+						if !ip.IP.IsLoopback() {
+							return nil, fmt.Errorf("ollama host %q resolved to non-loopback IP %s", host, ip.IP)
+						}
+					}
+					return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+				},
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	body, _ := json.Marshal(map[string]any{"model": o.Model, "input": text})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep+"/api/embed", bytes.NewReader(body))
@@ -118,7 +148,7 @@ func (o *OllamaEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	var parsed struct {
 		Embeddings [][]float32 `json:"embeddings"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed); err != nil {
 		return nil, err
 	}
 	if len(parsed.Embeddings) == 0 {
@@ -155,13 +185,21 @@ func (l *LazyLocalEmbedder) ensureLoaded() error {
 			return
 		}
 		cleanCache := filepath.Clean(l.cacheDir)
+		if realCache, err := filepath.EvalSymlinks(cleanCache); err == nil {
+			cleanCache = realCache
+		}
 		modelFile := filepath.Clean(filepath.Join(cleanCache, l.modelID+".bin"))
 		if !strings.HasPrefix(modelFile, cleanCache+string(filepath.Separator)) {
 			l.initErr = fmt.Errorf("model path escapes cache dir")
 			return
 		}
-		info, err := os.Stat(modelFile)
-		if err != nil || info.Size() == 0 {
+		realModel, err := filepath.EvalSymlinks(modelFile)
+		if err != nil || !strings.HasPrefix(realModel, cleanCache+string(filepath.Separator)) {
+			l.initErr = fmt.Errorf("local model %q not pulled or escapes cache dir (run 'bbstack models pull %s')", l.modelID, l.modelID)
+			return
+		}
+		info, err := os.Stat(realModel)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			l.initErr = fmt.Errorf("local model %q not pulled (run 'bbstack models pull %s')", l.modelID, l.modelID)
 			return
 		}
@@ -227,8 +265,21 @@ func normalizeL2(v []float32) []float32 {
 	return out
 }
 
-// PullModel downloads a model atomically via .tmp file and verifies SHA-256 if expectedSHA != "".
-func PullModel(ctx context.Context, spec ModelSpec, cacheDir string, expectedSHA string) (string, error) {
+const maxModelDownloadBytes = 256 << 20 // 256 MiB
+
+// PullModel downloads a model atomically via .tmp file and verifies SHA-256 unless skipVerify is explicitly true.
+func PullModel(ctx context.Context, spec ModelSpec, cacheDir string, expectedSHA string, skipVerify ...bool) (string, error) {
+	if err := ValidateModelID(spec.ID); err != nil {
+		return "", err
+	}
+	allowSkip := len(skipVerify) > 0 && skipVerify[0]
+	if !allowSkip && expectedSHA == "" {
+		return "", fmt.Errorf("expected SHA-256 digest is required for %s (pass --skip-sha256 to override)", spec.ID)
+	}
+	parsedURL, err := url.Parse(spec.URL)
+	if err != nil || (!strings.EqualFold(parsedURL.Scheme, "https") && !isLoopbackTestURL(parsedURL)) {
+		return "", fmt.Errorf("refusing non-HTTPS model URL %q", spec.URL)
+	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return "", err
 	}
@@ -248,7 +299,18 @@ func PullModel(ctx context.Context, spec ModelSpec, cacheDir string, expectedSHA
 		cleanup()
 		return "", err
 	}
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := &http.Client{
+		Timeout: 5 * time.Minute,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			if !strings.EqualFold(r.URL.Scheme, "https") {
+				return fmt.Errorf("refusing redirect to non-HTTPS URL %s", r.URL.Scheme)
+			}
+			return nil
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		cleanup()
@@ -261,9 +323,18 @@ func PullModel(ctx context.Context, spec ModelSpec, cacheDir string, expectedSHA
 	}
 
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), resp.Body); err != nil {
+	written, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxModelDownloadBytes+1))
+	if err != nil {
 		cleanup()
 		return "", err
+	}
+	if written == 0 {
+		cleanup()
+		return "", fmt.Errorf("download %s: empty 0-byte response", spec.URL)
+	}
+	if written > maxModelDownloadBytes {
+		cleanup()
+		return "", fmt.Errorf("download %s: exceeds max size (%d bytes)", spec.URL, maxModelDownloadBytes)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
@@ -271,7 +342,7 @@ func PullModel(ctx context.Context, spec ModelSpec, cacheDir string, expectedSHA
 	}
 
 	actualSHA := hex.EncodeToString(h.Sum(nil))
-	if expectedSHA != "" && !strings.EqualFold(actualSHA, expectedSHA) {
+	if !allowSkip && !strings.EqualFold(actualSHA, expectedSHA) {
 		_ = os.Remove(tmpName)
 		return "", fmt.Errorf("SHA-256 mismatch for %s: got %s, want %s", spec.ID, actualSHA, expectedSHA)
 	}
@@ -284,4 +355,9 @@ func PullModel(ctx context.Context, spec ModelSpec, cacheDir string, expectedSHA
 		return "", err
 	}
 	return target, nil
+}
+
+func isLoopbackTestURL(u *url.URL) bool {
+	h := u.Hostname()
+	return strings.EqualFold(u.Scheme, "http") && (h == "127.0.0.1" || h == "localhost" || h == "::1")
 }

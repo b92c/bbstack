@@ -21,7 +21,7 @@ type Engine struct {
 	mu       sync.RWMutex
 	wg       sync.WaitGroup
 	stores   map[string]*storage.Store
-	vecCache map[string]map[string][]float32 // profile -> learning_id -> vec
+	vecCache map[string]map[string]storage.EmbeddingEntry // profile -> learning_id -> entry
 	embedder embeddings.Embedder
 }
 
@@ -31,7 +31,7 @@ func NewEngine(embedder embeddings.Embedder) *Engine {
 	}
 	return &Engine{
 		stores:   make(map[string]*storage.Store),
-		vecCache: make(map[string]map[string][]float32),
+		vecCache: make(map[string]map[string]storage.EmbeddingEntry),
 		embedder: embedder,
 	}
 }
@@ -70,9 +70,18 @@ func (e *Engine) StoreFor(ctx context.Context, h *profile.Handle) (*storage.Stor
 	if vecs, err := st.LoadAllEmbeddings(ctx); err == nil {
 		e.vecCache[h.Name()] = vecs
 	} else {
-		e.vecCache[h.Name()] = make(map[string][]float32)
+		e.vecCache[h.Name()] = make(map[string]storage.EmbeddingEntry)
 	}
 	return st, nil
+}
+
+// InvalidateLearning evicts a forgotten/deleted learning from the in-memory vector cache.
+func (e *Engine) InvalidateLearning(profileName, learningID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if m := e.vecCache[profileName]; m != nil {
+		delete(m, learningID)
+	}
 }
 
 func (e *Engine) TopMemoriesForContext(ctx context.Context, h *profile.Handle, id repo.Identity, taskHint string, limit int) ([]compiler.MemorySnippet, error) {
@@ -83,9 +92,9 @@ func (e *Engine) TopMemoriesForContext(ctx context.Context, h *profile.Handle, i
 	return st.TopLearningsForContext(ctx, id.RepoID, limit)
 }
 
-// SearchMemory executes hybrid FTS5 + Cosine RRF retrieval within the profile,
-// falling back silently to FTS5 if embedding inference exceeds 30ms or is unavailable.
-func (e *Engine) SearchMemory(ctx context.Context, h *profile.Handle, query string, kind string, limit int) ([]mcpserver.MemoryRecord, error) {
+// SearchMemory executes hybrid FTS5 + Cosine RRF retrieval within the profile (and repoID for repo-scoped learnings),
+// falling back silently to FTS5 or vector search if the other fails or is unavailable.
+func (e *Engine) SearchMemory(ctx context.Context, h *profile.Handle, repoID string, query string, kind string, limit int) ([]mcpserver.MemoryRecord, error) {
 	st, err := e.StoreFor(ctx, h)
 	if err != nil {
 		return nil, err
@@ -93,23 +102,29 @@ func (e *Engine) SearchMemory(ctx context.Context, h *profile.Handle, query stri
 	if limit <= 0 {
 		limit = 10
 	}
-
-	lexHits, err := st.SearchFTS5(ctx, query, kind, limit*3)
-	if err != nil {
-		return nil, err
+	if limit > 100 {
+		limit = 100
 	}
 
-	// Attempt semantic query embedding with strict 30ms timeout guardrail
-	var vecHits []scoredID
-	embCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
-	qVec, embErr := e.embedder.Embed(embCtx, query)
-	cancel()
+	lexHits, lexErr := st.SearchFTS5(ctx, query, kind, repoID, limit*3)
 
-	if embErr == nil && len(qVec) > 0 {
-		e.mu.RLock()
-		cache := e.vecCache[h.Name()]
-		vecHits = topKCosine(cache, qVec, limit*3)
-		e.mu.RUnlock()
+	// Attempt semantic query embedding with strict 30ms timeout guardrail unless embeddings are disabled
+	var vecHits []scoredID
+	var embErr error
+	if h.Config().Context.Embeddings != "disabled" {
+		embCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+		qVec, err := e.embedder.Embed(embCtx, query)
+		cancel()
+		embErr = err
+		if embErr == nil && len(qVec) > 0 {
+			e.mu.RLock()
+			cache := e.vecCache[h.Name()]
+			vecHits = topKCosine(cache, qVec, repoID, limit*3)
+			e.mu.RUnlock()
+		}
+	}
+	if lexErr != nil && len(vecHits) == 0 {
+		return nil, lexErr
 	}
 
 	// Reciprocal Rank Fusion (k=60) + engineering multipliers
@@ -121,9 +136,17 @@ func (e *Engine) SearchMemory(ctx context.Context, h *profile.Handle, query stri
 		byID[l.LearningID] = l
 		fused[l.LearningID] += 1.0 / (rrfK + float64(rank+1))
 	}
+	var staleIDs []string
 	for rank, vh := range vecHits {
 		if _, ok := byID[vh.id]; !ok {
 			if l, err := st.GetLearning(ctx, vh.id); err == nil {
+				if !isSearchableStatus(l.Status) {
+					staleIDs = append(staleIDs, vh.id)
+					continue
+				}
+				if l.Scope == "repo" && l.RepoID != repoID {
+					continue
+				}
 				if kind == "" || l.Kind == kind {
 					byID[vh.id] = l
 				}
@@ -132,6 +155,15 @@ func (e *Engine) SearchMemory(ctx context.Context, h *profile.Handle, query stri
 		if _, ok := byID[vh.id]; ok {
 			fused[vh.id] += 1.0 / (rrfK + float64(rank+1))
 		}
+	}
+	if len(staleIDs) > 0 {
+		e.mu.Lock()
+		if m := e.vecCache[h.Name()]; m != nil {
+			for _, id := range staleIDs {
+				delete(m, id)
+			}
+		}
+		e.mu.Unlock()
 	}
 
 	type ranked struct {
@@ -211,7 +243,7 @@ func (e *Engine) RecordEvent(ctx context.Context, h *profile.Handle, id repo.Ide
 		Title:      title,
 		Content:    summary,
 		Tags:       []string{evType},
-		Status:     "active",
+		Status:     "candidate",
 		Score:      55.0,
 		Confidence: 0.45,
 	})
@@ -220,21 +252,23 @@ func (e *Engine) RecordEvent(ctx context.Context, h *profile.Handle, id repo.Ide
 	}
 
 	// Index embedding asynchronously without blocking caller (tracked by WaitGroup for clean Close)
-	e.wg.Add(1)
-	go func(profileName, lrnID, text string) {
-		defer e.wg.Done()
-		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if vec, err := e.embedder.Embed(bgCtx, text); err == nil && len(vec) > 0 {
-			_ = st.SaveEmbedding(bgCtx, lrnID, e.embedder.ModelID(), vec)
-			e.mu.Lock()
-			if e.vecCache[profileName] == nil {
-				e.vecCache[profileName] = make(map[string][]float32)
+	if h.Config().Context.Embeddings != "disabled" {
+		e.wg.Add(1)
+		go func(profileName, lrnID, repoID, text string) {
+			defer e.wg.Done()
+			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if vec, err := e.embedder.Embed(bgCtx, text); err == nil && len(vec) > 0 {
+				_ = st.SaveEmbedding(bgCtx, lrnID, e.embedder.ModelID(), vec)
+				e.mu.Lock()
+				if e.vecCache[profileName] == nil {
+					e.vecCache[profileName] = make(map[string]storage.EmbeddingEntry)
+				}
+				e.vecCache[profileName][lrnID] = storage.EmbeddingEntry{Scope: "repo", RepoID: repoID, Vec: vec}
+				e.mu.Unlock()
 			}
-			e.vecCache[profileName][lrnID] = vec
-			e.mu.Unlock()
-		}
-	}(h.Name(), saved.LearningID, saved.Title+" "+saved.Content)
+		}(h.Name(), saved.LearningID, id.RepoID, saved.Title+" "+saved.Content)
+	}
 
 	return mcpserver.RecordEventResult{
 		EventID:       evID,
@@ -243,10 +277,17 @@ func (e *Engine) RecordEvent(ctx context.Context, h *profile.Handle, id repo.Ide
 	}, nil
 }
 
-func (e *Engine) FeedbackMemory(ctx context.Context, h *profile.Handle, learningID, verdict, reason string) error {
+func (e *Engine) FeedbackMemory(ctx context.Context, h *profile.Handle, repoID, learningID, verdict, reason string) error {
 	st, err := e.StoreFor(ctx, h)
 	if err != nil {
 		return err
+	}
+	l, err := st.GetLearning(ctx, learningID)
+	if err != nil {
+		return err
+	}
+	if l.Scope == "repo" && repoID != "" && l.RepoID != repoID {
+		return fmt.Errorf("permission denied: learning %q belongs to a different repository", learningID)
 	}
 	switch verdict {
 	case "helpful":
@@ -260,7 +301,7 @@ func (e *Engine) FeedbackMemory(ctx context.Context, h *profile.Handle, learning
 	}
 }
 
-func (e *Engine) GetMemoryDetails(ctx context.Context, h *profile.Handle, learningID string) (string, error) {
+func (e *Engine) GetMemoryDetails(ctx context.Context, h *profile.Handle, repoID, learningID string) (string, error) {
 	st, err := e.StoreFor(ctx, h)
 	if err != nil {
 		return "", err
@@ -269,8 +310,15 @@ func (e *Engine) GetMemoryDetails(ctx context.Context, h *profile.Handle, learni
 	if err != nil {
 		return "", err
 	}
+	if l.Scope == "repo" && repoID != "" && l.RepoID != repoID {
+		return "", fmt.Errorf("permission denied: learning %q belongs to a different repository", learningID)
+	}
 	b, _ := json.MarshalIndent(l, "", "  ")
 	return string(b), nil
+}
+
+func isSearchableStatus(status string) bool {
+	return status == "active" || status == "verified" || status == "promotion_pending"
 }
 
 type scoredID struct {
@@ -278,13 +326,17 @@ type scoredID struct {
 	score float32
 }
 
-func topKCosine(vecs map[string][]float32, q []float32, k int) []scoredID {
-	if len(vecs) == 0 || len(q) == 0 {
+func topKCosine(vecs map[string]storage.EmbeddingEntry, q []float32, repoID string, k int) []scoredID {
+	if len(vecs) == 0 || len(q) == 0 || k <= 0 {
 		return nil
 	}
 	top := make([]scoredID, 0, k+1)
 	n := len(q)
-	for id, v := range vecs {
+	for id, entry := range vecs {
+		if entry.Scope == "repo" && entry.RepoID != repoID {
+			continue
+		}
+		v := entry.Vec
 		if len(v) != n {
 			continue
 		}

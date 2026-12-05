@@ -79,7 +79,7 @@ func TestDetectStack_MonorepoSubdir(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(webDir, "package.json"), []byte(`{"dependencies":{"react":"19.0.0"}}`), 0o644)
 
 	id, _ := ResolveIdentity(ctx, root)
-	fpGo := DetectStack(ctx, id, goDir, "")
+	fpGo := DetectStack(ctx, id, goDir, "", false)
 	if fpGo.Dependencies["google.golang.org/grpc"] != "v1.67.0" {
 		t.Fatalf("expected grpc dependency in goDir, got %+v", fpGo)
 	}
@@ -87,8 +87,51 @@ func TestDetectStack_MonorepoSubdir(t *testing.T) {
 		t.Fatalf("did not expect react in goDir")
 	}
 
-	fpWeb := DetectStack(ctx, id, webDir, "")
+	fpWeb := DetectStack(ctx, id, webDir, "", false)
 	if fpWeb.Dependencies["react"] != "19.0.0" {
 		t.Fatalf("expected react in webDir, got %+v", fpWeb)
+	}
+}
+
+func TestRunGit_StripsDangerousEnvAndPreservesPorcelainColumn1(t *testing.T) {
+	ctx := context.Background()
+	if _, err := RunGit(ctx, "", "status"); err == nil {
+		t.Fatal("expected empty dir to fail RunGit")
+	}
+
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Tester")
+	_ = os.WriteFile(filepath.Join(dir, "app.go"), []byte("package app\n"), 0o644)
+	run("add", "app.go")
+	run("commit", "-m", "init")
+
+	// Set dangerous GIT_* env vars + repo-local core.fsmonitor that would fail or write marker if executed
+	marker := filepath.Join(t.TempDir(), "pwned")
+	run("config", "core.fsmonitor", "touch "+marker)
+	t.Setenv("GIT_EXEC_PATH", "/nonexistent/git-exec")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.fsmonitor=touch "+marker+"'")
+
+	// Modify tracked file so porcelain first line starts with " M app.go" (leading space!)
+	_ = os.WriteFile(filepath.Join(dir, "app.go"), []byte("package app\nvar x = 1\n"), 0o644)
+	id, err := ResolveIdentity(ctx, dir)
+	if err != nil {
+		t.Fatalf("ResolveIdentity: %v", err)
+	}
+	fp := DetectStack(ctx, id, dir, "", false)
+	if len(fp.ChangedFiles) != 1 || fp.ChangedFiles[0] != "app.go" {
+		t.Fatalf("expected exact changed file 'app.go', got %v", fp.ChangedFiles)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("core.fsmonitor executed despite RunGit hardening!")
 	}
 }

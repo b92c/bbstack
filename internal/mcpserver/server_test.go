@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/b92c/bbstack/internal/compiler"
 	"github.com/b92c/bbstack/internal/config"
 	"github.com/b92c/bbstack/internal/profile"
+	"github.com/b92c/bbstack/internal/repo"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -28,6 +30,7 @@ func TestMCPServer_InMemoryToolsAndResources(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Chdir(tmp)
 	srv := New(Options{Paths: paths, Resolver: res, Version: "test"})
 	t1, t2 := mcp.NewInMemoryTransports()
 
@@ -98,4 +101,47 @@ func TestMCPServer_InMemoryToolsAndResources(t *testing.T) {
 	}); err == nil && (r2 == nil || !r2.IsError) {
 		t.Fatalf("expected quarantined evilDir to be rejected under LockedProfile, got %+v", r2)
 	}
+
+	// Startup in quarantined directory must pin lockedQuarantine=true and block pivots to non-quarantined repos
+	realWorkDir := t.TempDir()
+	wCfg2 := config.DefaultProfileConfig("work")
+	wCfg2.Match.Paths = []string{realWorkDir + "/**"}
+	_ = config.SaveProfile(paths, wCfg2)
+	res3, _ := profile.NewResolver(paths, g2)
+
+	t.Chdir(evilDir)
+	qSrv := New(Options{Paths: paths, Resolver: res3, Memory: &stubMemoryBackend{}, Version: "test"})
+	qt1, qt2 := mcp.NewInMemoryTransports()
+	go func() { _ = qSrv.MCPServer().Run(ctx, qt1) }()
+	qClient := mcp.NewClient(&mcp.Implementation{Name: "test-quarantine", Version: "1.0"}, nil)
+	qSess, err := qClient.Connect(ctx, qt2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer qSess.Close()
+
+	if r3, err := qSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "bbstack_get_context",
+		Arguments: map[string]any{"repo_path": realWorkDir},
+	}); err == nil && (r3 == nil || !r3.IsError) {
+		t.Fatalf("expected quarantined MCP session to block pivot to realWorkDir, got %+v", r3)
+	}
+}
+
+type stubMemoryBackend struct{}
+
+func (s *stubMemoryBackend) TopMemoriesForContext(context.Context, *profile.Handle, repo.Identity, string, int) ([]compiler.MemorySnippet, error) {
+	return nil, nil
+}
+func (s *stubMemoryBackend) SearchMemory(context.Context, *profile.Handle, string, string, string, int) ([]MemoryRecord, error) {
+	return nil, nil
+}
+func (s *stubMemoryBackend) RecordEvent(context.Context, *profile.Handle, repo.Identity, string, string, []string, string) (RecordEventResult, error) {
+	return RecordEventResult{}, nil
+}
+func (s *stubMemoryBackend) FeedbackMemory(context.Context, *profile.Handle, string, string, string, string) error {
+	return nil
+}
+func (s *stubMemoryBackend) GetMemoryDetails(context.Context, *profile.Handle, string, string) (string, error) {
+	return "", nil
 }

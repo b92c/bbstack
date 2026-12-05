@@ -5,13 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/b92c/bbstack/internal/config"
+	"github.com/b92c/bbstack/internal/policy"
 	"github.com/b92c/bbstack/schemas"
 )
+
+const maxLLMResponseBytes = 4 << 20 // 4 MiB
 
 type Citation struct {
 	SourceType string `json:"source_type"` // session | event
@@ -55,11 +60,14 @@ func NewClient(p config.ProviderConfig, apiKey string) *HTTPClient {
 	return &HTTPClient{
 		Provider: p,
 		APIKey:   apiKey,
-		HTTP:     &http.Client{Timeout: 45 * time.Second},
+		HTTP:     policy.NewProviderHTTPClient(p, 45*time.Second),
 	}
 }
 
 func (c *HTTPClient) Analyze(ctx context.Context, systemPrompt, userPrompt string, validSourceIDs map[string]bool) (DreamOutput, Usage, error) {
+	if err := policy.ValidateProviderConfig(c.Provider); err != nil {
+		return DreamOutput{}, Usage{}, err
+	}
 	var rawJSON string
 	var usage Usage
 	var err error
@@ -141,17 +149,19 @@ func (c *HTTPClient) callAnthropic(ctx context.Context, sys, usr string) (string
 			OutputTokens int `json:"output_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxLLMResponseBytes)).Decode(&parsed); err != nil {
 		return "", Usage{}, err
 	}
 	text := ""
 	if len(parsed.Content) > 0 {
 		text = parsed.Content[0].Text
 	}
+	inTok := max(0, parsed.Usage.InputTokens)
+	outTok := max(0, parsed.Usage.OutputTokens)
 	u := Usage{
-		InputTokens:  parsed.Usage.InputTokens,
-		OutputTokens: parsed.Usage.OutputTokens,
-		CostUSD:      estimateCost(parsed.Usage.InputTokens, parsed.Usage.OutputTokens),
+		InputTokens:  inTok,
+		OutputTokens: outTok,
+		CostUSD:      estimateCost(inTok, outTok),
 	}
 	return text, u, nil
 }
@@ -161,7 +171,7 @@ func (c *HTTPClient) callGemini(ctx context.Context, sys, usr string) (string, U
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com"
 	}
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", strings.TrimRight(base, "/"), c.Provider.Model)
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", strings.TrimRight(base, "/"), url.PathEscape(c.Provider.Model))
 	payload, _ := json.Marshal(map[string]any{
 		"systemInstruction": map[string]any{"parts": []map[string]string{{"text": sys}}},
 		"contents":          []map[string]any{{"role": "user", "parts": []map[string]string{{"text": usr}}}},
@@ -196,17 +206,19 @@ func (c *HTTPClient) callGemini(ctx context.Context, sys, usr string) (string, U
 			CandidatesTokenCount int `json:"candidatesTokenCount"`
 		} `json:"usageMetadata"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxLLMResponseBytes)).Decode(&parsed); err != nil {
 		return "", Usage{}, err
 	}
 	text := ""
 	if len(parsed.Candidates) > 0 && len(parsed.Candidates[0].Content.Parts) > 0 {
 		text = parsed.Candidates[0].Content.Parts[0].Text
 	}
+	inTok := max(0, parsed.UsageMetadata.PromptTokenCount)
+	outTok := max(0, parsed.UsageMetadata.CandidatesTokenCount)
 	u := Usage{
-		InputTokens:  parsed.UsageMetadata.PromptTokenCount,
-		OutputTokens: parsed.UsageMetadata.CandidatesTokenCount,
-		CostUSD:      estimateCost(parsed.UsageMetadata.PromptTokenCount, parsed.UsageMetadata.CandidatesTokenCount),
+		InputTokens:  inTok,
+		OutputTokens: outTok,
+		CostUSD:      estimateCost(inTok, outTok),
 	}
 	return text, u, nil
 }
@@ -255,17 +267,19 @@ func (c *HTTPClient) callOpenAICompat(ctx context.Context, sys, usr string) (str
 			CompletionTokens int `json:"completion_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxLLMResponseBytes)).Decode(&parsed); err != nil {
 		return "", Usage{}, err
 	}
 	text := ""
 	if len(parsed.Choices) > 0 {
 		text = parsed.Choices[0].Message.Content
 	}
+	inTok := max(0, parsed.Usage.PromptTokens)
+	outTok := max(0, parsed.Usage.CompletionTokens)
 	u := Usage{
-		InputTokens:  parsed.Usage.PromptTokens,
-		OutputTokens: parsed.Usage.CompletionTokens,
-		CostUSD:      estimateCost(parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens),
+		InputTokens:  inTok,
+		OutputTokens: outTok,
+		CostUSD:      estimateCost(inTok, outTok),
 	}
 	if c.Provider.Type == "ollama" {
 		u.CostUSD = 0
@@ -274,6 +288,12 @@ func (c *HTTPClient) callOpenAICompat(ctx context.Context, sys, usr string) (str
 }
 
 func estimateCost(inTok, outTok int) float64 {
+	if inTok < 0 {
+		inTok = 0
+	}
+	if outTok < 0 {
+		outTok = 0
+	}
 	// Conservative default estimate ($0.50/1M in, $2.00/1M out)
 	return (float64(inTok)*0.50 + float64(outTok)*2.00) / 1_000_000.0
 }

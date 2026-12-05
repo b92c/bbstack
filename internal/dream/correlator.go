@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/b92c/bbstack/internal/repo"
 )
+
+var hexSHARe = regexp.MustCompile(`^[0-9a-fA-F]{40,64}$`)
 
 type GroundTruthSignal struct {
 	Outcome string  // verified_pass | user_reverted | unknown
@@ -24,13 +27,19 @@ func CorrelateGitGroundTruth(ctx context.Context, repoPath, headBefore, headAfte
 	if _, err := os.Stat(repoPath); err != nil {
 		return GroundTruthSignal{Outcome: "unknown", Note: "repo path unavailable"}
 	}
+	if headAfter != "" && !hexSHARe.MatchString(headAfter) {
+		return GroundTruthSignal{Outcome: "unknown", Note: "invalid headAfter SHA"}
+	}
+	if headBefore != "" && !hexSHARe.MatchString(headBefore) {
+		headBefore = ""
+	}
 
 	var files []string
 	_ = json.Unmarshal([]byte(filesChangedJSON), &files)
 
 	// 1. Check recent commit messages for explicit git revert touching session files
 	if headAfter != "" {
-		logOut, err := repo.RunGit(ctx, repoPath, "log", "-n", "15", "--oneline", headAfter+"..HEAD")
+		logOut, err := repo.RunGit(ctx, repoPath, "log", "-n", "15", "--oneline", "--no-textconv", "--no-ext-diff", "--end-of-options", headAfter+"..HEAD")
 		if err == nil && logOut != "" {
 			for _, line := range strings.Split(logOut, "\n") {
 				lower := strings.ToLower(line)
@@ -46,18 +55,23 @@ func CorrelateGitGroundTruth(ctx context.Context, repoPath, headBefore, headAfte
 		}
 	}
 
-	// 2. Check if headAfter != "" and files changed in the session were heavily overwritten after headAfter
+	// 2. Check if headAfter != "" and any file changed in the session was heavily overwritten after headAfter
 	if headAfter != "" && headBefore != "" && headBefore != headAfter && len(files) > 0 {
-		diffStat, err := repo.RunGit(ctx, repoPath, "diff", "--numstat", headAfter, "HEAD", "--", files[0])
-		if err == nil && diffStat != "" {
-			// If significant churn occurred immediately after session, flag manual rewrite
-			fields := strings.Fields(diffStat)
-			if len(fields) >= 2 && fields[0] != "0" && fields[1] != "0" {
-				return GroundTruthSignal{
-					Outcome: "user_reverted",
-					Type:    "user_manual_rewrite",
-					Weight:  -20.0,
-					Note:    "post-session manual rewrite detected on " + files[0],
+		for _, f := range files {
+			if f == "" {
+				continue
+			}
+			diffStat, err := repo.RunGit(ctx, repoPath, "diff", "--numstat", "--no-textconv", "--no-ext-diff", "--end-of-options", headAfter, "HEAD", "--", f)
+			if err == nil && diffStat != "" {
+				// If significant churn occurred immediately after session, flag manual rewrite
+				fields := strings.Fields(diffStat)
+				if len(fields) >= 2 && fields[0] != "0" && fields[1] != "0" {
+					return GroundTruthSignal{
+						Outcome: "user_reverted",
+						Type:    "user_manual_rewrite",
+						Weight:  -20.0,
+						Note:    "post-session manual rewrite detected on " + f,
+					}
 				}
 			}
 		}

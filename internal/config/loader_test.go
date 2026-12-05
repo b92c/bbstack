@@ -74,3 +74,51 @@ egress:
 		t.Fatalf("unexpected cfg: %+v", cfg)
 	}
 }
+
+func TestResolvePaths_IgnoresRelativeXDG(t *testing.T) {
+	t.Setenv("BBSTACK_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", ".relative-evil")
+	t.Setenv("XDG_DATA_HOME", "relative/data")
+	t.Setenv("XDG_STATE_HOME", "../escape")
+
+	p, err := ResolvePaths()
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	if !filepath.IsAbs(p.ConfigDir) || strings.Contains(p.ConfigDir, "relative-evil") {
+		t.Fatalf("expected relative XDG_CONFIG_HOME to be ignored, got %s", p.ConfigDir)
+	}
+	if !filepath.IsAbs(p.DataDir) || strings.Contains(p.DataDir, "relative") {
+		t.Fatalf("expected relative XDG_DATA_HOME to be ignored, got %s", p.DataDir)
+	}
+	if !filepath.IsAbs(p.StateDir) || strings.Contains(p.StateDir, "escape") {
+		t.Fatalf("expected relative XDG_STATE_HOME to be ignored, got %s", p.StateDir)
+	}
+}
+
+func TestValidateProfile_RejectsUnknownFieldsAndRedactsSecretErrors(t *testing.T) {
+	unknownYAML := []byte(`
+name: work
+isolation: strict
+egress:
+  allow_external_llm: true
+`)
+	if _, err := LoadAndValidateProfile("profile.yaml", unknownYAML); err == nil {
+		t.Fatal("expected unknown field allow_external_llm to fail schema validation")
+	}
+
+	rawPassYAML := []byte(`
+name: work
+isolation: strict
+encryption:
+  enabled: true
+  key_ref: "MyRawPassphrase99!"
+`)
+	_, err := LoadAndValidateProfile("profile.yaml", rawPassYAML)
+	if err == nil {
+		t.Fatal("expected invalid key_ref to fail validation")
+	}
+	if strings.Contains(err.Error(), "MyRawPassphrase99!") {
+		t.Fatalf("raw secret echoed in validation error: %v", err)
+	}
+}

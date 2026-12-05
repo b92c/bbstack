@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,23 +9,44 @@ import (
 )
 
 // EditJSONFile safely reads an existing JSON config as map[string]any, creates a .bbstack.bak backup,
-// applies mutate(root), and writes atomically via temp file + rename.
+// applies mutate(root), and writes atomically via temp file + rename on the symlink-resolved target.
 func EditJSONFile(path string, mutate func(root map[string]any) error) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	targetPath := filepath.Clean(path)
+	if realTarget, err := filepath.EvalSymlinks(targetPath); err == nil {
+		targetPath = realTarget
+	} else if !os.IsNotExist(err) {
 		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+		return err
+	}
+	if realDir, err := filepath.EvalSymlinks(filepath.Dir(targetPath)); err == nil {
+		targetPath = filepath.Join(realDir, filepath.Base(targetPath))
 	}
 
 	root := make(map[string]any)
-	raw, err := os.ReadFile(path)
-	if err == nil && len(raw) > 0 {
-		if err := json.Unmarshal(raw, &root); err != nil {
+	raw, err := os.ReadFile(targetPath)
+	if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&root); err != nil {
 			return fmt.Errorf("parse existing JSON %s: %w", path, err)
 		}
-		bakPath := path + ".bbstack.bak"
-		if _, statErr := os.Stat(bakPath); os.IsNotExist(statErr) {
-			if err := os.WriteFile(bakPath, raw, 0o600); err != nil {
-				return fmt.Errorf("write backup %s: %w", bakPath, err)
+		if root == nil {
+			root = make(map[string]any)
+		}
+		bakPath := targetPath + ".bbstack.bak"
+		if f, bErr := os.OpenFile(bakPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); bErr == nil {
+			_, wErr := f.Write(raw)
+			cErr := f.Close()
+			if wErr != nil {
+				return fmt.Errorf("write backup %s: %w", bakPath, wErr)
 			}
+			if cErr != nil {
+				return fmt.Errorf("close backup %s: %w", bakPath, cErr)
+			}
+		} else if !os.IsExist(bErr) {
+			return fmt.Errorf("create backup %s: %w", bakPath, bErr)
 		}
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
@@ -40,7 +62,7 @@ func EditJSONFile(path string, mutate func(root map[string]any) error) error {
 	}
 	out = append(out, '\n')
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-bbstack-*")
+	tmp, err := os.CreateTemp(filepath.Dir(targetPath), ".tmp-bbstack-*")
 	if err != nil {
 		return err
 	}
@@ -59,14 +81,19 @@ func EditJSONFile(path string, mutate func(root map[string]any) error) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return os.Rename(tmpName, targetPath)
 }
 
-func EnsureMap(parent map[string]any, key string) map[string]any {
-	if existing, ok := parent[key].(map[string]any); ok && existing != nil {
-		return existing
+func EnsureMap(parent map[string]any, key string) (map[string]any, error) {
+	raw, exists := parent[key]
+	if !exists || raw == nil {
+		m := make(map[string]any)
+		parent[key] = m
+		return m, nil
 	}
-	m := make(map[string]any)
-	parent[key] = m
-	return m
+	existing, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("expected JSON object for %q, got %T", key, raw)
+	}
+	return existing, nil
 }

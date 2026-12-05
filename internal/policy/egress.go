@@ -6,11 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
+	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/storage"
 )
+
+var safeModelNameRe = regexp.MustCompile(`^[a-zA-Z0-9._:-]+$`)
 
 // EgressGuard enforces profile-level LLM allowlists, quarantine blocks, and cost caps before any network call.
 type EgressGuard struct {
@@ -62,6 +65,10 @@ func (g *EgressGuard) AuthorizeProvider(ctx context.Context, providerRef string)
 		g.audit("egress_blocked", map[string]any{"provider": providerRef, "reason": "external_llms_disabled"})
 		return config.ProviderConfig{}, fmt.Errorf("egress blocked: external LLMs disabled for profile %q", g.handle.Name())
 	}
+	if err := ValidateProviderConfig(*matched); err != nil {
+		g.audit("egress_blocked", map[string]any{"provider": providerRef, "reason": err.Error()})
+		return config.ProviderConfig{}, fmt.Errorf("egress blocked: %w", err)
+	}
 
 	// Enforce daily & monthly cost caps from dream_runs
 	if g.store != nil {
@@ -96,6 +103,73 @@ func (g *EgressGuard) checkBudgetCaps(ctx context.Context, dreamCfg config.Dream
 	return nil
 }
 
+// ValidateProviderConfig enforces safe model names and HTTPS/loopback URL rules.
+func ValidateProviderConfig(p config.ProviderConfig) error {
+	if !safeModelNameRe.MatchString(p.Model) || strings.Contains(p.Model, "..") {
+		return fmt.Errorf("invalid provider model %q", p.Model)
+	}
+	if p.BaseURL == "" {
+		return nil
+	}
+	u, err := url.Parse(p.BaseURL)
+	if err != nil {
+		return fmt.Errorf("invalid base_url: %w", err)
+	}
+	if u.User != nil {
+		return fmt.Errorf("base_url must not contain userinfo")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("base_url must not contain query or fragment")
+	}
+	if isLoopbackURL(p.BaseURL) {
+		if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+			return fmt.Errorf("local base_url must use http or https scheme")
+		}
+		return nil
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("external provider base_url must use https://")
+	}
+	return nil
+}
+
+// NewProviderHTTPClient returns an http.Client with redirects disabled and loopback IP pinning for local providers.
+func NewProviderHTTPClient(p config.ProviderConfig, timeout time.Duration) *http.Client {
+	localOnly := isLocalProvider(p)
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if !localOnly {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IPs resolved for local provider host %q", host)
+			}
+			for _, ip := range ips {
+				if !ip.IP.IsLoopback() {
+					return nil, fmt.Errorf("local provider host %q resolved to non-loopback IP %s", host, ip.IP)
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func isLocalProvider(p config.ProviderConfig) bool {
 	if p.Type == "ollama" && (p.BaseURL == "" || isLoopbackURL(p.BaseURL)) {
 		return true
@@ -105,7 +179,7 @@ func isLocalProvider(p config.ProviderConfig) bool {
 
 func isLoopbackURL(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	h := u.Hostname()
@@ -114,36 +188,14 @@ func isLoopbackURL(raw string) bool {
 
 // ResolveSecret resolves env:VAR_NAME or keychain:SERVICE without storing secrets in config files.
 func ResolveSecret(ctx context.Context, ref string) (string, error) {
-	if ref == "" {
-		return "", nil
-	}
-	if envName, ok := strings.CutPrefix(ref, "env:"); ok {
-		val := os.Getenv(envName)
-		if val == "" {
-			return "", fmt.Errorf("environment variable %s is empty or unset", envName)
-		}
-		return val, nil
-	}
-	if svc, ok := strings.CutPrefix(ref, "keychain:"); ok {
-		if runtime.GOOS == "darwin" {
-			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			out, err := exec.CommandContext(cctx, "security", "find-generic-password", "-s", svc, "-w").Output()
-			if err != nil {
-				return "", fmt.Errorf("macOS keychain lookup %q: %w", svc, err)
-			}
-			return strings.TrimSpace(string(out)), nil
-		}
-		return "", fmt.Errorf("keychain lookup %q not supported on %s (use env:)", svc, runtime.GOOS)
-	}
-	return "", fmt.Errorf("invalid secret reference %q (must start with env: or keychain:)", ref)
+	return config.ResolveSecret(ctx, ref)
 }
 
 func (g *EgressGuard) audit(event string, extra map[string]any) {
 	if g.handle == nil {
 		return
 	}
-	logPath := g.handle.Paths().AuditLogPath()
+	logPath := g.handle.Paths().ProfileAuditLogPath(g.handle.Name())
 	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
 	entry := map[string]any{
 		"ts":      time.Now().UTC().Format(time.RFC3339),

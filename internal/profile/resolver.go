@@ -60,17 +60,31 @@ func (r *Resolver) resolveInternal(explicitProfile string, id repo.Identity) (*H
 		return &Handle{name: explicitProfile, cfg: cfg, paths: r.paths, reason: "explicit"}, nil
 	}
 
+	realRoot := resolveRealPath(id.RootPath)
+
 	// 2. Match by git remote
 	if id.CanonicalRemote != "" {
 		var matched []string
 		for _, name := range r.global.Profiles {
 			cfg := r.configs[name]
+			remoteMatched := false
 			for _, pat := range cfg.Match.GitRemotes {
 				if matchPattern(strings.ToLower(pat), strings.ToLower(id.CanonicalRemote)) {
-					matched = append(matched, name)
+					remoteMatched = true
 					break
 				}
 			}
+			if !remoteMatched {
+				continue
+			}
+			// Enforce strict isolation (and any profile that configures paths):
+			// require realRoot to match match.paths to prevent unauthenticated .git/config spoofing.
+			if cfg.Isolation == "strict" || len(cfg.Match.Paths) > 0 {
+				if !matchesAnyPath(cfg.Match.Paths, realRoot) {
+					continue
+				}
+			}
+			matched = append(matched, name)
 		}
 		if len(matched) == 1 {
 			name := matched[0]
@@ -82,16 +96,11 @@ func (r *Resolver) resolveInternal(explicitProfile string, id repo.Identity) (*H
 	}
 
 	// 3. Match by symlink-resolved path
-	realRoot := resolveRealPath(id.RootPath)
 	var pathMatched []string
 	for _, name := range r.global.Profiles {
 		cfg := r.configs[name]
-		for _, pat := range cfg.Match.Paths {
-			expanded := resolveRealPath(expandHome(pat))
-			if matchPathPattern(expanded, realRoot) {
-				pathMatched = append(pathMatched, name)
-				break
-			}
+		if matchesAnyPath(cfg.Match.Paths, realRoot) {
+			pathMatched = append(pathMatched, name)
 		}
 	}
 	if len(pathMatched) == 1 {
@@ -142,10 +151,33 @@ func resolveRealPath(p string) string {
 		clean = strings.TrimSuffix(clean, "/*")
 		suffix = "/*"
 	}
-	if real, err := filepath.EvalSymlinks(clean); err == nil {
-		clean = real
-	}
+	clean = evalExistingPrefix(clean)
 	return filepath.ToSlash(clean) + suffix
+}
+
+func evalExistingPrefix(p string) string {
+	clean := filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return real
+	}
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, real)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
 }
 
 func matchPattern(pattern, value string) bool {
@@ -157,6 +189,16 @@ func matchPattern(pattern, value string) bool {
 	return ok || pattern == value
 }
 
+func matchesAnyPath(patterns []string, realRoot string) bool {
+	for _, pat := range patterns {
+		expanded := resolveRealPath(expandHome(pat))
+		if matchPathPattern(expanded, realRoot) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchPathPattern(pattern, target string) bool {
 	if strings.HasSuffix(pattern, "/**") {
 		prefix := strings.TrimSuffix(pattern, "/**")
@@ -164,7 +206,14 @@ func matchPathPattern(pattern, target string) bool {
 	}
 	if strings.HasSuffix(pattern, "/*") {
 		prefix := strings.TrimSuffix(pattern, "/*")
-		return filepath.Dir(target) == prefix
+		return filepath.ToSlash(filepath.Dir(target)) == prefix
+	}
+	if !strings.ContainsAny(pattern, "*?[") {
+		trimmed := strings.TrimSuffix(pattern, "/")
+		if trimmed == "" {
+			return target == "/" || strings.HasPrefix(target, "/")
+		}
+		return target == trimmed || strings.HasPrefix(target, trimmed+"/")
 	}
 	ok, _ := filepath.Match(pattern, target)
 	return ok || pattern == target
