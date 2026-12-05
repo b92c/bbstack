@@ -88,7 +88,7 @@ func ResolveIdentity(ctx context.Context, cwd string) (Identity, error) {
 
 	for _, name := range nativeInstructionFiles {
 		candidate := filepath.Join(id.RootPath, name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		if info, err := os.Lstat(candidate); err == nil && info.Mode().IsRegular() {
 			id.NativeFiles = append(id.NativeFiles, name)
 		}
 	}

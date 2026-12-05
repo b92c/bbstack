@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/b92c/bbstack/internal/config"
 	"github.com/b92c/bbstack/internal/profile"
@@ -113,18 +115,44 @@ func newOverrideCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := os.Stat(ovFile); os.IsNotExist(err) {
-				header := fmt.Sprintf("# Override: %s (%s)\n\n- Add repo-specific rules here without dirtying git status.\n", id.DisplayName, id.RepoID)
-				if err := os.WriteFile(ovFile, []byte(header), 0o600); err != nil {
-					return err
+			if !filepath.IsAbs(ovFile) {
+				return fmt.Errorf("override path %q must be absolute", ovFile)
+			}
+			if err := os.MkdirAll(filepath.Dir(ovFile), 0o700); err != nil {
+				return err
+			}
+			if info, err := os.Lstat(ovFile); err == nil {
+				if info.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("override path %q must not be a symlink", ovFile)
 				}
+			} else if os.IsNotExist(err) {
+				f, cErr := os.OpenFile(ovFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+				if cErr != nil && !os.IsExist(cErr) {
+					return cErr
+				}
+				if cErr == nil {
+					header := fmt.Sprintf("# Override: %s (%s)\n\n- Add repo-specific rules here without dirtying git status.\n", id.DisplayName, id.RepoID)
+					_, wErr := f.WriteString(header)
+					clErr := f.Close()
+					if wErr != nil {
+						return wErr
+					}
+					if clErr != nil {
+						return clErr
+					}
+				}
+			} else {
+				return err
 			}
 			editor := os.Getenv("EDITOR")
 			if editor == "" {
 				fmt.Println(ovFile)
 				return nil
 			}
-			c := exec.CommandContext(cmd.Context(), editor, ovFile)
+			if !filepath.IsAbs(editor) && strings.ContainsAny(editor, `/\`) {
+				return fmt.Errorf("refusing relative EDITOR path %q containing path separator", editor)
+			}
+			c := exec.CommandContext(cmd.Context(), editor, "--", ovFile)
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr

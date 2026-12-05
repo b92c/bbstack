@@ -62,3 +62,25 @@ func TestRedactor_DetectsAll50SyntheticSecretsAndPreservesNormalCode(t *testing.
 		}
 	}
 }
+
+func TestRedactor_JSONSecretsAndAuthAndURISchemes(t *testing.T) {
+	audit := filepath.Join(t.TempDir(), "audit.log")
+	r := NewRedactor("work", config.DLPConfig{Enabled: true, Mode: "block_on_match"}, audit)
+
+	cases := []string{
+		`{"api_key":"REDACTED-TEST-FIXTURE"}`,
+		`{"password": "REDACTED-TEST-FIXTURE"}`,
+		`{\"aws_secret_access_key\": \"REDACTED-TEST-FIXTURE\"}`,
+		`Authorization: Basic REDACTED-TEST-FIXTURE`,
+		`REDACTED-TEST-FIXTURE`,
+		`REDACTED-TEST-FIXTURE`,
+		`REDACTED-TEST-FIXTURE`,
+		`REDACTED-TEST-FIXTURE`,
+	}
+	for _, tc := range cases {
+		res := r.Sanitize(tc)
+		if !res.Blocked || len(res.RedactedRules) == 0 {
+			t.Fatalf("expected DLP block_on_match for %q, got %+v", tc, res)
+		}
+	}
+}

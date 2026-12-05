@@ -62,9 +62,17 @@ func (s *Store) RecordEvent(ctx context.Context, sessionID string, id repo.Ident
 	if san.Blocked {
 		return "", san.RedactedRules, fmt.Errorf("blocked by DLP policy (rules=%v)", san.RedactedRules)
 	}
+	sanFiles := make([]string, 0, len(files))
+	for _, f := range files {
+		sf := s.redactor.Sanitize(f)
+		if sf.Blocked {
+			return "", sf.RedactedRules, fmt.Errorf("file metadata blocked by DLP policy (rules=%v)", sf.RedactedRules)
+		}
+		sanFiles = append(sanFiles, sf.Text)
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	evID := newID("evt", sessionID+"|"+id.RepoID+"|"+san.Text+"|"+now)
-	filesJSON, _ := json.Marshal(files)
+	filesJSON, _ := json.Marshal(sanFiles)
 
 	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		if id.RepoID != "" {
@@ -113,6 +121,29 @@ func (s *Store) SaveLearning(ctx context.Context, l Learning) (Learning, error) 
 		l.CreatedAt = now
 	}
 	l.UpdatedAt = now
+
+	sanTags := make([]string, 0, len(l.Tags))
+	for _, tag := range l.Tags {
+		st := s.redactor.Sanitize(tag)
+		if st.Blocked {
+			return l, fmt.Errorf("learning tag blocked by DLP policy")
+		}
+		sanTags = append(sanTags, st.Text)
+	}
+	l.Tags = sanTags
+
+	if len(l.DepConstraints) > 0 {
+		sanDeps := make(map[string]string, len(l.DepConstraints))
+		for k, v := range l.DepConstraints {
+			sk := s.redactor.Sanitize(k)
+			sv := s.redactor.Sanitize(v)
+			if sk.Blocked || sv.Blocked {
+				return l, fmt.Errorf("learning dep_constraints blocked by DLP policy")
+			}
+			sanDeps[sk.Text] = sv.Text
+		}
+		l.DepConstraints = sanDeps
+	}
 
 	tagsJSON, _ := json.Marshal(l.Tags)
 	depsJSON, _ := json.Marshal(l.DepConstraints)
@@ -196,8 +227,8 @@ func (s *Store) TopLearningsForContext(ctx context.Context, repoID string, limit
 	return out, rows.Err()
 }
 
-// SearchFTS5 executes a sanitized FTS5 BM25 search within the profile.
-func (s *Store) SearchFTS5(ctx context.Context, query string, kind string, limit int) ([]Learning, error) {
+// SearchFTS5 executes a sanitized FTS5 BM25 search within the profile, isolated to repoID for repo-scoped learnings.
+func (s *Store) SearchFTS5(ctx context.Context, query string, kind string, repoID string, limit int) ([]Learning, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -208,8 +239,9 @@ func (s *Store) SearchFTS5(ctx context.Context, query string, kind string, limit
 		FROM learnings_fts
 		JOIN learnings l ON l.learning_id = learnings_fts.learning_id
 		WHERE learnings_fts MATCH ?
-		  AND l.status IN ('active','verified','promotion_pending')`
-	args := []any{q}
+		  AND l.status IN ('active','verified','promotion_pending')
+		  AND (l.scope != 'repo' OR l.repo_id = ?)`
+	args := []any{q, repoID}
 	if kind != "" {
 		sqlStr += ` AND l.kind = ?`
 		args = append(args, kind)
@@ -259,9 +291,15 @@ func (s *Store) SaveEmbedding(ctx context.Context, learningID, modelID string, v
 	})
 }
 
-func (s *Store) LoadAllEmbeddings(ctx context.Context) (map[string][]float32, error) {
+type EmbeddingEntry struct {
+	Scope  string
+	RepoID string
+	Vec    []float32
+}
+
+func (s *Store) LoadAllEmbeddings(ctx context.Context) (map[string]EmbeddingEntry, error) {
 	rows, err := s.readerDB.QueryContext(ctx, `
-		SELECT e.learning_id, e.vector_blob
+		SELECT e.learning_id, l.scope, COALESCE(l.repo_id, ''), e.vector_blob
 		FROM learning_embeddings e
 		JOIN learnings l ON l.learning_id = e.learning_id
 		WHERE l.status IN ('active','verified','promotion_pending')
@@ -270,11 +308,11 @@ func (s *Store) LoadAllEmbeddings(ctx context.Context) (map[string][]float32, er
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := make(map[string][]float32)
+	out := make(map[string]EmbeddingEntry)
 	for rows.Next() {
-		var id string
+		var id, scope, repoID string
 		var blob []byte
-		if err := rows.Scan(&id, &blob); err != nil {
+		if err := rows.Scan(&id, &scope, &repoID, &blob); err != nil {
 			return nil, err
 		}
 		n := len(blob) / 4
@@ -282,7 +320,7 @@ func (s *Store) LoadAllEmbeddings(ctx context.Context) (map[string][]float32, er
 		for i := 0; i < n; i++ {
 			vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:]))
 		}
-		out[id] = vec
+		out[id] = EmbeddingEntry{Scope: scope, RepoID: repoID, Vec: vec}
 	}
 	return out, rows.Err()
 }

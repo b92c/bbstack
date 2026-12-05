@@ -23,6 +23,9 @@ func ParseAndValidate(path string, raw []byte, layer string) (Skill, error) {
 		return Skill{}, fmt.Errorf("%s: %w", path, err)
 	}
 
+	if err := config.ValidateYAMLAgainstSchema(schemas.SkillV2Schema, []byte(fmRaw), nil); err != nil {
+		return Skill{}, fmt.Errorf("%s: schema validation failed: %w", path, err)
+	}
 	var fm Frontmatter
 	if err := yaml.Unmarshal([]byte(fmRaw), &fm); err != nil {
 		return Skill{}, fmt.Errorf("%s: invalid YAML frontmatter: %w", path, err)
@@ -35,10 +38,6 @@ func ParseAndValidate(path string, raw []byte, layer string) (Skill, error) {
 	}
 	if fm.Budget.FullMaxTokens == 0 {
 		fm.Budget.FullMaxTokens = 2000
-	}
-
-	if err := config.ValidateAgainstSchema(schemas.SkillV2Schema, fm); err != nil {
-		return Skill{}, fmt.Errorf("%s: schema validation failed: %w", path, err)
 	}
 
 	l1 := extractL1Summary(body, fm.Budget.SummaryMaxTokens)
@@ -103,9 +102,16 @@ func discoverL3Refs(skillPath string) map[string]string {
 	if filepath.Base(skillPath) != "SKILL.md" {
 		return refs
 	}
-	refDir := filepath.Join(filepath.Dir(skillPath), "references")
+	realSkillDir, err := filepath.EvalSymlinks(filepath.Dir(skillPath))
+	if err != nil {
+		return refs
+	}
+	refDir := filepath.Join(realSkillDir, "references")
 	realRefDir, err := filepath.EvalSymlinks(refDir)
 	if err != nil {
+		return refs
+	}
+	if !strings.HasPrefix(realRefDir, realSkillDir+string(filepath.Separator)) {
 		return refs
 	}
 	entries, err := os.ReadDir(realRefDir)
@@ -117,7 +123,9 @@ func discoverL3Refs(skillPath string) map[string]string {
 			candidate := filepath.Join(realRefDir, e.Name())
 			if realCand, err := filepath.EvalSymlinks(candidate); err == nil {
 				if strings.HasPrefix(realCand, realRefDir+string(filepath.Separator)) {
-					refs[e.Name()] = realCand
+					if info, err := os.Stat(realCand); err == nil && info.Mode().IsRegular() {
+						refs[e.Name()] = realCand
+					}
 				}
 			}
 		}

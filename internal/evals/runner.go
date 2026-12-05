@@ -133,7 +133,7 @@ func evalNeedleRecall(ctx context.Context, paths config.Paths, res *profile.Reso
 	// Refresh cache by reopening or calling SearchMemory
 	eng2 := retrieval.NewEngine(emb)
 	defer eng2.Close()
-	hits, err := eng2.SearchMemory(ctx, h, "SQLITE_BUSY WAL concurrency", "", 5)
+	hits, err := eng2.SearchMemory(ctx, h, "eval-mem", "SQLITE_BUSY WAL concurrency", "", 5)
 	ok := err == nil && len(hits) > 0 && hits[0].LearningID == saved.LearningID
 	return EvalCaseResult{
 		Name:   "NeedleInMemoryRecall",
@@ -191,7 +191,7 @@ func evalZeroLeakIsolation(ctx context.Context, res *profile.Resolver) EvalCaseR
 		Content: "Internal corp gateway design rule.", Tags: []string{"corp"}, Status: "verified", Score: 90,
 	})
 
-	hits, err := eng.SearchMemory(ctx, persH, "CORP_CONFIDENTIAL_GATEWAY_SECRET_RULE", "", 10)
+	hits, err := eng.SearchMemory(ctx, persH, "pers-1", "CORP_CONFIDENTIAL_GATEWAY_SECRET_RULE", "", 10)
 	ok := err == nil && len(hits) == 0
 	return EvalCaseResult{
 		Name:   "ZeroLeakCrossProfileIsolation",

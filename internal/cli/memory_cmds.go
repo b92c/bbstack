@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,14 +151,14 @@ func newMemoryCmd() *cobra.Command {
 		Short: "Search memories using hybrid FTS5 + local embeddings",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			h, _, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
+			h, id, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
 			if err != nil {
 				return err
 			}
 			_ = st.Close()
 			eng := retrieval.NewEngine(embeddings.NewLazyLocalEmbedder(h.Config().Context.EmbeddingModel, h.Paths().ModelsCacheDir()))
 			defer eng.Close()
-			recs, err := eng.SearchMemory(cmd.Context(), h, args[0], "", 10)
+			recs, err := eng.SearchMemory(cmd.Context(), h, id.RepoID, args[0], "", 10)
 			if err != nil {
 				return err
 			}
@@ -235,12 +236,8 @@ func newModelsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sha := spec.SHA256
-			if skipVerify {
-				sha = ""
-			}
 			fmt.Printf("Downloading %s (~%d MB)...\n", spec.ID, spec.SizeMB)
-			outPath, err := embeddings.PullModel(cmd.Context(), spec, paths.ModelsCacheDir(), sha)
+			outPath, err := embeddings.PullModel(cmd.Context(), spec, paths.ModelsCacheDir(), spec.SHA256, skipVerify)
 			if err != nil {
 				return err
 			}
@@ -301,7 +298,8 @@ func newModelsCmd() *cobra.Command {
 }
 
 func newAuditCmd() *cobra.Command {
-	return &cobra.Command{
+	var profileFilter string
+	cmd := &cobra.Command{
 		Use:   "audit",
 		Short: "Display recent DLP redaction and policy audit events",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -309,23 +307,58 @@ func newAuditCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			b, err := os.ReadFile(paths.AuditLogPath())
-			if err != nil {
-				if os.IsNotExist(err) {
-					fmt.Println("No audit events recorded.")
-					return nil
+			var targets []string
+			if profileFilter != "" {
+				targets = []string{paths.ProfileAuditLogPath(profileFilter)}
+			} else {
+				if matches, err := filepath.Glob(filepath.Join(paths.StateDir, "audit-*.log")); err == nil {
+					targets = append(targets, matches...)
 				}
-				return err
+				targets = append(targets, paths.AuditLogPath())
 			}
-			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-			start := 0
-			if len(lines) > 50 {
-				start = len(lines) - 50
+
+			printed := false
+			for _, logPath := range targets {
+				lines, err := readBoundedTailLines(logPath, 50, 1<<20)
+				if err != nil {
+					if os.IsNotExist(err) {
+						continue
+					}
+					return err
+				}
+				for _, l := range lines {
+					if l != "" {
+						fmt.Println(l)
+						printed = true
+					}
+				}
 			}
-			for _, l := range lines[start:] {
-				fmt.Println(l)
+			if !printed {
+				fmt.Println("No audit events recorded.")
 			}
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&profileFilter, "profile", "", "Optional profile name to filter audit logs")
+	return cmd
+}
+
+func readBoundedTailLines(path string, maxLines int, maxBytes int64) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err == nil && info.Size() > maxBytes {
+		_, _ = f.Seek(info.Size()-maxBytes, io.SeekStart)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return lines, nil
 }

@@ -33,17 +33,17 @@ func ResolvePaths() (Paths, error) {
 	}
 
 	cfgHome := os.Getenv("XDG_CONFIG_HOME")
-	if cfgHome == "" {
+	if cfgHome == "" || !filepath.IsAbs(cfgHome) {
 		cfgHome = filepath.Join(userHome, ".config")
 	}
 
 	dataHome := os.Getenv("XDG_DATA_HOME")
-	if dataHome == "" {
+	if dataHome == "" || !filepath.IsAbs(dataHome) {
 		dataHome = filepath.Join(userHome, ".local", "share")
 	}
 
 	stateHome := os.Getenv("XDG_STATE_HOME")
-	if stateHome == "" {
+	if stateHome == "" || !filepath.IsAbs(stateHome) {
 		stateHome = filepath.Join(userHome, ".local", "state")
 	}
 
@@ -108,6 +108,15 @@ func (p Paths) IndexCacheDir() string {
 
 func (p Paths) AuditLogPath() string {
 	return filepath.Join(p.StateDir, "audit.log")
+}
+
+// ProfileAuditLogPath returns a profile-isolated audit log path under StateDir.
+func (p Paths) ProfileAuditLogPath(profileName string) string {
+	base := filepath.Base(profileName)
+	if base == "" || base == "." || base == ".." {
+		base = "quarantine"
+	}
+	return filepath.Join(p.StateDir, "audit-"+base+".log")
 }
 
 func (p Paths) DreamLogPath() string {

@@ -27,7 +27,7 @@ func RunHookFastPath(args []string, captureHandler HookHandler) error {
 	agent := args[0]
 	event := args[1]
 
-	payload, _ := io.ReadAll(os.Stdin)
+	payload, _ := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 
 	if event == "session-start" {
 		cwd := extractCwdFromPayload(payload)
@@ -56,13 +56,13 @@ func RunHookFastPath(args []string, captureHandler HookHandler) error {
 		if err != nil {
 			return nil
 		}
-		fp := repo.DetectStack(ctx, id, cwd, paths.IndexCacheDir())
+		fp := repo.DetectStack(ctx, id, cwd, paths.IndexCacheDir(), h.IsQuarantined())
 		cat, _ := skills.LoadLayered(paths.SkillsDir(), nil, "")
 		matches := skills.Route(cat, fp, "", "")
 		l0 := compiler.BuildL0Only(h, id, fp, matches)
 
 		// Emit L0 context to stdout BEFORE invoking captureHandler so terminal startup never waits on SQLite capture
-		if agent == "claude" {
+		if agent == "claude" || agent == "gemini" {
 			out, _ := json.Marshal(map[string]any{
 				"hookSpecificOutput": map[string]any{
 					"hookEventName":     "SessionStart",
@@ -75,7 +75,7 @@ func RunHookFastPath(args []string, captureHandler HookHandler) error {
 		}
 
 		if captureHandler != nil {
-			capCtx, capCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			capCtx, capCancel := context.WithTimeout(context.Background(), 1*time.Second)
 			_ = captureHandler(capCtx, agent, event, payload)
 			capCancel()
 		}
@@ -83,7 +83,9 @@ func RunHookFastPath(args []string, captureHandler HookHandler) error {
 	}
 
 	if captureHandler != nil {
-		return captureHandler(context.Background(), agent, event, payload)
+		capCtx, capCancel := context.WithTimeout(context.Background(), 1*time.Second)
+		_ = captureHandler(capCtx, agent, event, payload)
+		capCancel()
 	}
 	return nil
 }

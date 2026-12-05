@@ -111,7 +111,7 @@ func compileForCLI(cmd *cobra.Command, repoPath, taskHint, explicitProfile strin
 	if err != nil {
 		return compiler.CompileResult{}, err
 	}
-	fp := repo.DetectStack(cmd.Context(), id, repoPath, paths.IndexCacheDir())
+	fp := repo.DetectStack(cmd.Context(), id, repoPath, paths.IndexCacheDir(), h.IsQuarantined())
 
 	profileSkillsDir := ""
 	if !h.IsQuarantined() {

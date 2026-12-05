@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -75,6 +76,16 @@ func (h *Handle) OverrideFileForRepo(id repo.Identity) (string, error) {
 
 	if !strings.HasPrefix(target, dir+string(osPathSeparator)) {
 		return "", fmt.Errorf("override path %q escapes overrides dir %q", target, dir)
+	}
+	if info, err := os.Lstat(target); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("override path %q must not be a symlink", target)
+		}
+		if realTarget, err := filepath.EvalSymlinks(target); err != nil || !strings.HasPrefix(realTarget, dir+string(osPathSeparator)) {
+			return "", fmt.Errorf("override path %q resolves outside overrides dir %q", target, dir)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("stat override path %q: %w", target, err)
 	}
 	return target, nil
 }

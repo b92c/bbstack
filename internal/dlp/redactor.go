@@ -21,7 +21,7 @@ type Rule struct {
 
 var builtinRules = []Rule{
 	{Name: "AWS_ACCESS_KEY", Pattern: regexp.MustCompile(`\b(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}\b`)},
-	{Name: "AWS_SECRET_KEY", Pattern: regexp.MustCompile(`(?i)\baws[_-]?secret[_-]?access[_-]?key\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}['"]?`)},
+	{Name: "AWS_SECRET_KEY", Pattern: regexp.MustCompile(`(?i)\baws[_-]?secret[_-]?access[_-]?key(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?[A-Za-z0-9/+=]{40}(?:\\?['"])?`)},
 	{Name: "GITHUB_TOKEN", Pattern: regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b|github_pat_[A-Za-z0-9_]{22,}\b`)},
 	{Name: "OPENAI_KEY", Pattern: regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b`)},
 	{Name: "ANTHROPIC_KEY", Pattern: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`)},
@@ -30,15 +30,15 @@ var builtinRules = []Rule{
 	{Name: "STRIPE_KEY", Pattern: regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b`)},
 	{Name: "JWT_TOKEN", Pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)},
 	{Name: "PEM_PRIVATE_KEY", Pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)},
-	{Name: "DB_CONN_PASSWORD", Pattern: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb|redis|amqp)://[^:\s/@]+:[^@\s]+@[^\s]+`)},
-	{Name: "BEARER_TOKEN", Pattern: regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b`)},
-	{Name: "GENERIC_SECRET_ASSIGN", Pattern: regexp.MustCompile(`(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[:=]\s*['"]?([A-Za-z0-9._~+/=-]{12,})['"]?`)},
+	{Name: "DB_CONN_PASSWORD", Pattern: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?)://[^:\s/@]+:[^@\s"']+@[^\s"']+`)},
+	{Name: "BEARER_TOKEN", Pattern: regexp.MustCompile(`(?i)\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{20,}|Basic\s+[A-Za-z0-9+/=]{8,})`)},
+	{Name: "GENERIC_SECRET_ASSIGN", Pattern: regexp.MustCompile(`(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?([A-Za-z0-9._~+/=-]{12,})(?:\\?['"])?`)},
 }
 
 var (
 	uuidRe    = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	bareHexRe = regexp.MustCompile(`(?i)^[0-9a-f]{40,64}$`)
-	assignRe  = regexp.MustCompile(`(?i)\b(?:token|secret|password|api_key|bearer|key)\s*[:=]\s*['"]?([^\s'"]{16,})['"]?`)
+	assignRe  = regexp.MustCompile(`(?i)\b(?:token|secret|password|api_key|bearer|key)(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?([^\s'"\\]{16,})(?:\\?['"])?`)
 )
 
 type RedactResult struct {

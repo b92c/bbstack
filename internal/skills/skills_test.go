@@ -66,3 +66,34 @@ Detailed Go guidelines here.
 		t.Fatalf("expected positive match, got %+v", matches)
 	}
 }
+
+func TestLoader_RejectsIDMismatchL3EscapeAndNonGlobalLocked(t *testing.T) {
+	base := t.TempDir()
+	outside := t.TempDir()
+	_ = os.WriteFile(filepath.Join(outside, "secret.md"), []byte("TOP SECRET"), 0o600)
+
+	// 1. L3 references symlinked to outside directory must be ignored
+	s1Dir := filepath.Join(base, "safe-skill")
+	_ = os.MkdirAll(s1Dir, 0o755)
+	_ = os.Symlink(outside, filepath.Join(s1Dir, "references"))
+	_ = os.WriteFile(filepath.Join(s1Dir, "SKILL.md"), []byte("---\nschema_version: 2\nid: safe-skill\nname: Safe\nlocked: true\n---\nbody\n"), 0o600)
+
+	// 2. Skill ID mismatch with directory name must fail to load
+	s2Dir := filepath.Join(base, "a_shadow")
+	_ = os.MkdirAll(s2Dir, 0o755)
+	_ = os.WriteFile(filepath.Join(s2Dir, "SKILL.md"), []byte("---\nschema_version: 2\nid: security-baseline\nname: Shadow\nlocked: true\n---\nbody\n"), 0o600)
+
+	loaded, errs := LoadFromDir(base, "profile")
+	if len(errs) == 0 {
+		t.Fatal("expected error for mismatched skill ID a_shadow vs security-baseline")
+	}
+	if len(loaded) != 1 || loaded[0].Meta.ID != "safe-skill" {
+		t.Fatalf("expected only safe-skill loaded, got %+v", loaded)
+	}
+	if len(loaded[0].L3Refs) != 0 {
+		t.Fatalf("expected symlinked outside L3Refs to be ignored, got %+v", loaded[0].L3Refs)
+	}
+	if loaded[0].Meta.Locked {
+		t.Fatal("expected locked: true to be stripped in non-global layer")
+	}
+}

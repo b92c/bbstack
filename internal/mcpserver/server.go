@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,10 +20,10 @@ import (
 // MemoryBackend is an optional Phase 2 interface injected into the MCP server.
 type MemoryBackend interface {
 	TopMemoriesForContext(ctx context.Context, h *profile.Handle, id repo.Identity, taskHint string, limit int) ([]compiler.MemorySnippet, error)
-	SearchMemory(ctx context.Context, h *profile.Handle, query string, kind string, limit int) ([]MemoryRecord, error)
+	SearchMemory(ctx context.Context, h *profile.Handle, repoID string, query string, kind string, limit int) ([]MemoryRecord, error)
 	RecordEvent(ctx context.Context, h *profile.Handle, id repo.Identity, evType, summary string, files []string, outcome string) (RecordEventResult, error)
-	FeedbackMemory(ctx context.Context, h *profile.Handle, learningID, verdict, reason string) error
-	GetMemoryDetails(ctx context.Context, h *profile.Handle, learningID string) (string, error)
+	FeedbackMemory(ctx context.Context, h *profile.Handle, repoID, learningID, verdict, reason string) error
+	GetMemoryDetails(ctx context.Context, h *profile.Handle, repoID, learningID string) (string, error)
 }
 
 type MemoryRecord struct {
@@ -52,8 +53,9 @@ type Options struct {
 }
 
 type Server struct {
-	opts Options
-	mcp  *mcp.Server
+	opts             Options
+	lockedQuarantine bool
+	mcp              *mcp.Server
 }
 
 func New(opts Options) *Server {
@@ -62,17 +64,22 @@ func New(opts Options) *Server {
 		ver = "0.1.0"
 	}
 	// Pin session profile at startup if not explicitly locked via --profile (prevents cross-profile repo_path pivot).
+	// Default to lockedQuarantine on startup error or when ResolveAuto returns quarantined.
+	lockedQuarantine := false
 	if opts.LockedProfile == "" && opts.Resolver != nil {
+		lockedQuarantine = true
 		if wd, err := os.Getwd(); err == nil {
 			if id, err := repo.ResolveIdentity(context.Background(), wd); err == nil {
 				if h, err := opts.Resolver.ResolveAuto(id); err == nil && !h.IsQuarantined() {
 					opts.LockedProfile = h.Name()
+					lockedQuarantine = false
 				}
 			}
 		}
 	}
 	s := &Server{
-		opts: opts,
+		opts:             opts,
+		lockedQuarantine: lockedQuarantine,
 		mcp: mcp.NewServer(&mcp.Implementation{
 			Name:    "bbstack",
 			Version: ver,
@@ -105,16 +112,37 @@ func (s *Server) resolveRepoAndHandle(ctx context.Context, repoPath string) (rep
 	if err != nil {
 		return repo.Identity{}, nil, err
 	}
-	h, err := s.opts.Resolver.Resolve(s.opts.LockedProfile, id)
-	if err != nil {
-		return repo.Identity{}, nil, err
+	if s.lockedQuarantine {
+		h, err := s.opts.Resolver.ResolveAuto(id)
+		if err != nil {
+			return repo.Identity{}, nil, err
+		}
+		if !h.IsQuarantined() {
+			return repo.Identity{}, nil, fmt.Errorf("policy violation: repo %q (profile %q) is not permitted in quarantined MCP session", id.DisplayName, h.Name())
+		}
+		return id, h, nil
 	}
 	if s.opts.LockedProfile != "" {
+		h, err := s.opts.Resolver.Resolve(s.opts.LockedProfile, id)
+		if err != nil {
+			return repo.Identity{}, nil, err
+		}
 		// Reject both cross-profile pivots AND quarantined/unmatched repos when session is locked.
 		natural, nErr := s.opts.Resolver.ResolveAuto(id)
-		if nErr != nil || natural.IsQuarantined() || natural.Name() != s.opts.LockedProfile {
-			return repo.Identity{}, nil, fmt.Errorf("policy violation: repo %q (resolved=%q, quarantined=%v) is not permitted in locked profile %q", id.DisplayName, natural.Name(), natural.IsQuarantined(), s.opts.LockedProfile)
+		naturalName := ""
+		naturalQuarantined := true
+		if natural != nil {
+			naturalName = natural.Name()
+			naturalQuarantined = natural.IsQuarantined()
 		}
+		if nErr != nil || naturalQuarantined || naturalName != s.opts.LockedProfile {
+			return repo.Identity{}, nil, fmt.Errorf("policy violation: repo %q (resolved=%q, quarantined=%v) is not permitted in locked profile %q", id.DisplayName, naturalName, naturalQuarantined, s.opts.LockedProfile)
+		}
+		return id, h, nil
+	}
+	h, err := s.opts.Resolver.ResolveAuto(id)
+	if err != nil {
+		return repo.Identity{}, nil, err
 	}
 	return id, h, nil
 }
@@ -173,7 +201,7 @@ func (s *Server) registerContextTools() {
 		if err != nil {
 			return nil, compiler.CompileResult{}, err
 		}
-		fp := repo.DetectStack(ctx, id, in.RepoPath, s.opts.Paths.IndexCacheDir())
+		fp := repo.DetectStack(ctx, id, in.RepoPath, s.opts.Paths.IndexCacheDir(), h.IsQuarantined())
 		cat := s.loadCatalogForHandle(h)
 
 		var mems []compiler.MemorySnippet
@@ -222,8 +250,14 @@ func (s *Server) registerContextTools() {
 				var sb strings.Builder
 				sb.WriteString(sk.L2Body)
 				for refName, refPath := range sk.L3Refs {
-					if b, err := os.ReadFile(refPath); err == nil {
-						fmt.Fprintf(&sb, "\n\n---\n### Reference: %s\n%s", refName, string(b))
+					if info, err := os.Lstat(refPath); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+						if f, err := os.Open(refPath); err == nil {
+							b, rErr := io.ReadAll(io.LimitReader(f, 64<<10))
+							_ = f.Close()
+							if rErr == nil {
+								fmt.Fprintf(&sb, "\n\n---\n### Reference: %s\n%s", refName, string(b))
+							}
+						}
 					}
 				}
 				out.Skills[sk.Meta.ID] = sb.String()
@@ -242,7 +276,7 @@ func (s *Server) registerContextTools() {
 		if err != nil {
 			return nil, ListSkillsOutput{}, err
 		}
-		fp := repo.DetectStack(ctx, id, in.RepoPath, s.opts.Paths.IndexCacheDir())
+		fp := repo.DetectStack(ctx, id, in.RepoPath, s.opts.Paths.IndexCacheDir(), h.IsQuarantined())
 		cat := s.loadCatalogForHandle(h)
 		matches := skills.Route(cat, fp, "", in.Role)
 		return nil, ListSkillsOutput{Profile: h.Name(), Items: matches}, nil
@@ -281,7 +315,7 @@ func (s *Server) registerMemoryTools() {
 		Name:        "bbstack_search_memory",
 		Description: "Search persistent engineering memories (FTS5 + local semantic embeddings) strictly isolated to the resolved profile.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchMemoryInput) (*mcp.CallToolResult, SearchMemoryOutput, error) {
-		_, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
+		id, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
 		if err != nil {
 			return nil, SearchMemoryOutput{}, err
 		}
@@ -295,7 +329,10 @@ func (s *Server) registerMemoryTools() {
 		if limit <= 0 {
 			limit = 10
 		}
-		recs, err := s.opts.Memory.SearchMemory(ctx, h, in.Query, in.Kind, limit)
+		if limit > 100 {
+			limit = 100
+		}
+		recs, err := s.opts.Memory.SearchMemory(ctx, h, id.RepoID, in.Query, in.Kind, limit)
 		if err != nil {
 			return nil, SearchMemoryOutput{}, err
 		}
@@ -324,7 +361,7 @@ func (s *Server) registerMemoryTools() {
 		Name:        "bbstack_feedback_memory",
 		Description: "Provide immediate feedback (helpful, outdated, wrong) on a retrieved memory.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FeedbackMemoryInput) (*mcp.CallToolResult, map[string]string, error) {
-		_, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
+		id, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -334,7 +371,7 @@ func (s *Server) registerMemoryTools() {
 		if s.opts.Memory == nil {
 			return nil, nil, fmt.Errorf("memory backend not initialized")
 		}
-		if err := s.opts.Memory.FeedbackMemory(ctx, h, in.LearningID, in.Verdict, in.Reason); err != nil {
+		if err := s.opts.Memory.FeedbackMemory(ctx, h, id.RepoID, in.LearningID, in.Verdict, in.Reason); err != nil {
 			return nil, nil, err
 		}
 		return nil, map[string]string{"status": "recorded", "learning_id": in.LearningID, "verdict": in.Verdict}, nil
@@ -352,7 +389,7 @@ func (s *Server) registerResources() {
 		if err != nil {
 			return nil, err
 		}
-		fp := repo.DetectStack(ctx, id, id.RootPath, s.opts.Paths.IndexCacheDir())
+		fp := repo.DetectStack(ctx, id, id.RootPath, s.opts.Paths.IndexCacheDir(), h.IsQuarantined())
 		cat := s.loadCatalogForHandle(h)
 		res := compiler.Compile(compiler.CompileRequest{Handle: h, Repo: id, Stack: fp, Catalog: cat})
 		return &mcp.ReadResourceResult{
@@ -396,14 +433,14 @@ func (s *Server) registerResources() {
 		MIMEType:    "application/json",
 	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		learningID := strings.TrimPrefix(req.Params.URI, "bbstack://memory/")
-		_, h, err := s.resolveRepoAndHandle(ctx, "")
+		id, h, err := s.resolveRepoAndHandle(ctx, "")
 		if err != nil {
 			return nil, err
 		}
 		if h.IsQuarantined() || s.opts.Memory == nil {
 			return nil, fmt.Errorf("memory unavailable in current state")
 		}
-		details, err := s.opts.Memory.GetMemoryDetails(ctx, h, learningID)
+		details, err := s.opts.Memory.GetMemoryDetails(ctx, h, id.RepoID, learningID)
 		if err != nil {
 			return nil, err
 		}

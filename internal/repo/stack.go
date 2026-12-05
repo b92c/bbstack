@@ -34,22 +34,21 @@ var manifestFiles = []string{
 }
 
 // DetectStack inspects cwd up to id.RootPath (supporting monorepos) and caches the result if cacheDir != "".
-func DetectStack(ctx context.Context, id Identity, cwd string, cacheDir string) StackFingerprint {
+// When skipGitStatus is true (e.g., quarantined repositories), git status is not executed.
+func DetectStack(ctx context.Context, id Identity, cwd string, cacheDir string, skipGitStatus bool) StackFingerprint {
 	absCwd, err := filepath.Abs(cwd)
 	if err != nil {
 		absCwd = cwd
 	}
-	if real, err := filepath.EvalSymlinks(absCwd); err == nil {
-		absCwd = real
-	}
+	absCwd = evalExistingPrefix(absCwd)
 
 	dirs := walkUpToRoot(absCwd, id.RootPath)
 	fp := StackFingerprint{
 		Dependencies: make(map[string]string),
 	}
 
-	// Collect changed files via non-blocking git status if inside a git repo.
-	if id.IsGit {
+	// Collect changed files via non-blocking git status if inside a git repo and not quarantined.
+	if id.IsGit && !skipGitStatus {
 		if out, err := RunGit(ctx, id.RootPath, "status", "--porcelain"); err == nil && out != "" {
 			for _, line := range strings.Split(out, "\n") {
 				if len(line) > 3 {
@@ -78,15 +77,23 @@ func DetectStack(ctx context.Context, id Identity, cwd string, cacheDir string) 
 	langSet := make(map[string]struct{})
 	manifestSet := make(map[string]struct{})
 
+	realRoot := filepath.Clean(id.RootPath)
+	if r, err := filepath.EvalSymlinks(realRoot); err == nil {
+		realRoot = r
+	}
+
 	// Walk from closest directory (cwd) up to root so closer monorepo manifests win.
 	for _, dir := range dirs {
 		for _, mf := range manifestFiles {
 			full := filepath.Join(dir, mf)
-			info, err := os.Stat(full)
-			if err != nil || info.IsDir() {
+			info, err := os.Lstat(full)
+			if err != nil || info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
 				continue
 			}
-			rel, _ := filepath.Rel(id.RootPath, full)
+			if realFull, err := filepath.EvalSymlinks(full); err != nil || !isWithinDir(realFull, realRoot) {
+				continue
+			}
+			rel, _ := filepath.Rel(realRoot, full)
 			manifestSet[filepath.ToSlash(rel)] = struct{}{}
 			parseManifest(mf, full, langSet, fp.Dependencies)
 		}
@@ -119,22 +126,64 @@ func DetectStack(ctx context.Context, id Identity, cwd string, cacheDir string) 
 	return fp
 }
 
+func evalExistingPrefix(p string) string {
+	clean := filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return real
+	}
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, real)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
+}
+
 func walkUpToRoot(cwd, root string) []string {
 	var dirs []string
+	realRoot := filepath.Clean(root)
+	if r, err := filepath.EvalSymlinks(realRoot); err == nil {
+		realRoot = r
+	}
 	cur := filepath.Clean(cwd)
-	rootClean := filepath.Clean(root)
 	for {
-		dirs = append(dirs, cur)
-		if cur == rootClean {
+		if realCur, err := filepath.EvalSymlinks(cur); err == nil {
+			if isWithinDir(realCur, realRoot) {
+				dirs = append(dirs, realCur)
+			}
+		}
+		if cur == realRoot {
 			break
 		}
 		parent := filepath.Dir(cur)
-		if parent == cur || !strings.HasPrefix(cur, rootClean) {
+		if parent == cur || !isWithinDir(cur, realRoot) {
 			break
 		}
 		cur = parent
 	}
 	return dirs
+}
+
+func isWithinDir(candidate, root string) bool {
+	if candidate == root {
+		return true
+	}
+	if root == string(filepath.Separator) {
+		return strings.HasPrefix(candidate, root)
+	}
+	return strings.HasPrefix(candidate, root+string(filepath.Separator))
 }
 
 func computeStackCacheKey(repoID, cwd string, dirs []string) string {

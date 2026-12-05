@@ -69,6 +69,21 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 		head, _ := repo.RunGit(ctx, id.RootPath, "rev-parse", "HEAD")
 		sum := sha256.Sum256([]byte(sessID + "|" + head))
 		return st.WithWriteTx(ctx, func(tx *sql.Tx) error {
+			if id.RepoID != "" {
+				disp := id.DisplayName
+				if disp == "" {
+					disp = id.RepoID
+				}
+				_, _ = tx.ExecContext(ctx, `
+					INSERT INTO repos(repo_id, display_name, canonical_remote, last_known_path, stack_json, updated_at)
+					VALUES(?, ?, ?, ?, '{}', ?)
+					ON CONFLICT(repo_id) DO UPDATE SET
+						display_name = excluded.display_name,
+						canonical_remote = excluded.canonical_remote,
+						last_known_path = excluded.last_known_path,
+						updated_at = excluded.updated_at
+				`, id.RepoID, disp, id.CanonicalRemote, id.RootPath, now)
+			}
 			_, err := tx.ExecContext(ctx, `
 				INSERT OR IGNORE INTO sessions(session_id, repo_id, agent_client, started_at, git_head_before, dream_status, content_hash)
 				VALUES(?, ?, ?, ?, ?, 'pending', ?)
@@ -81,18 +96,24 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 		if toolName == "" || toolName == "Read" || toolName == "Glob" || toolName == "Grep" {
 			return nil // Filter read-only noise
 		}
-		summary := fmt.Sprintf("[%s] %s", toolName, compactJSON(parsed["tool_input"]))
+		fullSummary := fmt.Sprintf("[%s] %s", toolName, marshalFullJSON(parsed["tool_input"]))
 		if resp, ok := parsed["tool_response"].(map[string]any); ok {
 			if code, hasCode := resp["exit_code"]; hasCode {
-				summary = fmt.Sprintf("%s (exit=%v)", summary, code)
+				fullSummary = fmt.Sprintf("%s (exit=%v)", fullSummary, code)
 			}
 		}
-		_, _, err := st.RecordEvent(ctx, sessID, id, "hook", "tool_exec", summary, nil)
+		// Run DLP sanitization on the FULL payload BEFORE 240-byte truncation.
+		san := st.Redactor().Sanitize(fullSummary)
+		if san.Blocked {
+			return fmt.Errorf("post-tool event blocked by DLP policy (rules=%v)", san.RedactedRules)
+		}
+		truncated := truncateUTF8(san.Text, 240)
+		_, _, err := st.RecordEvent(ctx, sessID, id, "hook", "tool_exec", truncated, nil)
 		return err
 
 	case "stop", "session-end":
 		headAfter, _ := repo.RunGit(ctx, id.RootPath, "rev-parse", "HEAD")
-		fp := repo.DetectStack(ctx, id, cwd, paths.IndexCacheDir())
+		fp := repo.DetectStack(ctx, id, cwd, paths.IndexCacheDir(), h.IsQuarantined())
 		filesJSON, _ := json.Marshal(fp.ChangedFiles)
 		rawSummary := strField(parsed, "summary")
 		if rawSummary == "" {
@@ -106,8 +127,8 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 			_, err := tx.ExecContext(ctx, `
 				UPDATE sessions
 				SET ended_at = ?, git_head_after = ?, files_changed = ?, summary_raw = ?
-				WHERE session_id = ?
-			`, now, headAfter, string(filesJSON), san.Text, sessID)
+				WHERE session_id = ? AND repo_id = ?
+			`, now, headAfter, string(filesJSON), san.Text, sessID, id.RepoID)
 			return err
 		})
 	}
@@ -122,14 +143,21 @@ func strField(m map[string]any, key string) string {
 	return v
 }
 
-func compactJSON(v any) string {
+func marshalFullJSON(v any) string {
 	if v == nil {
 		return ""
 	}
 	b, _ := json.Marshal(v)
-	s := string(b)
-	if len(s) > 240 {
-		return s[:240] + "..."
+	return string(b)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
 	}
-	return s
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + "..."
 }

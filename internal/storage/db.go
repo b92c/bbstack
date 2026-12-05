@@ -12,10 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/b92c/bbstack/internal/config"
 	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/ncruces/go-sqlite3"
-	_ "github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/driver"
 	"github.com/ncruces/go-sqlite3/ext/fts5"
 	_ "github.com/ncruces/go-sqlite3/vfs/xts"
 )
@@ -50,45 +51,68 @@ func Open(h *profile.Handle) (*Store, error) {
 		return nil, err
 	}
 
-	q := url.Values{}
-	if h.Config().Encryption.Enabled && h.Config().Encryption.KeyRef != "" {
-		// Optional AES-XTS encryption at rest via ncruces/go-sqlite3/vfs/xts (must come before other PRAGMAs)
-		if envKey, ok := strings.CutPrefix(h.Config().Encryption.KeyRef, "env:"); ok {
-			if secret := os.Getenv(envKey); secret != "" {
-				q.Add("vfs", "xts")
-				q.Add("_pragma", "textkey('"+strings.ReplaceAll(secret, "'", "''")+"')")
-			}
+	encrypted := h.Config().Encryption.Enabled
+	var secret string
+	if encrypted {
+		var err error
+		secret, err = config.ResolveSecret(context.Background(), h.Config().Encryption.KeyRef)
+		if err != nil {
+			return nil, fmt.Errorf("storage.Open: resolve encryption key: %w", err)
+		}
+		if secret == "" || strings.ContainsRune(secret, '\x00') {
+			return nil, fmt.Errorf("storage.Open: encryption key is empty or contains NUL byte")
 		}
 	}
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "synchronous(NORMAL)")
-	q.Add("_pragma", "foreign_keys(ON)")
-	q.Add("_pragma", "temp_store(MEMORY)")
-	q.Add("_pragma", "cache_size(-16000)")
 
 	u := &url.URL{Scheme: "file", Path: dbPath}
 	wq := url.Values{}
-	for k, vals := range q {
-		for _, v := range vals {
-			wq.Add(k, v)
-		}
+	if encrypted {
+		wq.Set("vfs", "xts")
 	}
 	wq.Set("_txlock", "immediate")
 	u.RawQuery = wq.Encode()
 	writerDSN := u.String()
 
 	rq := url.Values{}
-	for k, vals := range q {
-		for _, v := range vals {
-			rq.Add(k, v)
-		}
+	if encrypted {
+		rq.Set("vfs", "xts")
 	}
-	rq.Add("_pragma", "query_only(ON)")
 	u.RawQuery = rq.Encode()
 	readerDSN := u.String()
 
-	writerDB, err := sql.Open("sqlite3", writerDSN)
+	initConn := func(readOnly bool) func(*sqlite3.Conn) error {
+		return func(conn *sqlite3.Conn) error {
+			if encrypted {
+				escaped := strings.ReplaceAll(secret, "'", "''")
+				if err := conn.Exec("PRAGMA textkey='" + escaped + "'"); err != nil {
+					return fmt.Errorf("apply textkey: %w", err)
+				}
+			}
+			pragmas := []string{
+				"PRAGMA busy_timeout = 5000",
+			}
+			if !readOnly {
+				pragmas = append(pragmas, "PRAGMA journal_mode = WAL")
+			}
+			pragmas = append(pragmas,
+				"PRAGMA synchronous = NORMAL",
+				"PRAGMA foreign_keys = ON",
+				"PRAGMA temp_store = MEMORY",
+				"PRAGMA cache_size = -16000",
+			)
+			if readOnly {
+				pragmas = append(pragmas, "PRAGMA query_only = ON")
+			}
+			for _, p := range pragmas {
+				if err := conn.Exec(p); err != nil {
+					return fmt.Errorf("exec %s: %w", p, err)
+				}
+			}
+			return nil
+		}
+	}
+
+	writerDB, err := driver.Open(writerDSN, initConn(false))
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +124,7 @@ func Open(h *profile.Handle) (*Store, error) {
 		return nil, err
 	}
 
-	readerDB, err := sql.Open("sqlite3", readerDSN)
+	readerDB, err := driver.Open(readerDSN, initConn(true))
 	if err != nil {
 		_ = writerDB.Close()
 		return nil, err
@@ -108,7 +132,7 @@ func Open(h *profile.Handle) (*Store, error) {
 	readerDB.SetMaxOpenConns(8)
 	readerDB.SetMaxIdleConns(8)
 
-	redactor := dlp.NewRedactor(h.Name(), h.Config().DLP, h.Paths().AuditLogPath())
+	redactor := dlp.NewRedactor(h.Name(), h.Config().DLP, h.Paths().ProfileAuditLogPath(h.Name()))
 
 	return &Store{
 		handle:   h,
@@ -198,11 +222,26 @@ func runMigrations(db *sql.DB, backupsDir, dbPath string) error {
 	if current >= latestSchemaVersion {
 		return nil
 	}
-	// Create backup if DB already had data prior to migration
+	// Create backup if DB already had data prior to migration (checkpoint WAL first so backup is consistent)
 	if info, err := os.Stat(dbPath); err == nil && info.Size() > 0 && current > 0 {
+		_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 		_ = os.MkdirAll(backupsDir, 0o700)
 		if raw, err := os.ReadFile(dbPath); err == nil {
-			_ = os.WriteFile(filepath.Join(backupsDir, fmt.Sprintf("memory-v%d-%d.db", current, time.Now().Unix())), raw, 0o600)
+			bakTarget := filepath.Join(backupsDir, fmt.Sprintf("memory-v%d-%d.db", current, time.Now().Unix()))
+			if tmp, err := os.CreateTemp(backupsDir, ".tmp-bak-*"); err == nil {
+				tmpName := tmp.Name()
+				if _, wErr := tmp.Write(raw); wErr == nil {
+					_ = tmp.Chmod(0o600)
+					if cErr := tmp.Close(); cErr == nil {
+						_ = os.Rename(tmpName, bakTarget)
+					} else {
+						_ = os.Remove(tmpName)
+					}
+				} else {
+					_ = tmp.Close()
+					_ = os.Remove(tmpName)
+				}
+			}
 		}
 	}
 	if _, err := db.ExecContext(ctx, migration001); err != nil {
