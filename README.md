@@ -89,6 +89,8 @@ cd ~/personal/payments-api
 bbstack explain --repo . --task "refactor grpc auth middleware"
 ```
 
+> **Hands-on Guide (PT-BR):** See the complete [Day-in-the-Life Developer Tutorial](docs/tutorial-dia-a-dia.md) for a step-by-step walkthrough covering `work`/`personal` isolation, switching between Claude Code/Gemini/OpenCode, active memory, and Dream System reviews.
+
 ---
 
 ## Screenshots
