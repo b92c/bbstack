@@ -3,10 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/b92c/bbstack/internal/config"
 	"github.com/b92c/bbstack/internal/profile"
@@ -79,80 +76,42 @@ func newOverrideCmd() *cobra.Command {
 		Use:   "override",
 		Short: "Manage external repository overrides",
 	}
-	var repoPath string
+	var repoPath, explicitProfile string
 	edit := &cobra.Command{
 		Use:   "edit",
 		Short: "Open the external override markdown file for a repository in $EDITOR",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if repoPath == "" || repoPath == "." {
-				wd, err := os.Getwd()
-				if err != nil {
-					return err
-				}
-				repoPath = wd
+			var h *profile.Handle
+			var id repo.Identity
+			var err error
+			if explicitProfile != "" {
+				h, id, err = resolveHandleForCLI(cmd.Context(), repoPath, explicitProfile)
+			} else {
+				h, id, err = resolveAutoHandleForCLI(cmd.Context(), repoPath)
 			}
-			paths, err := config.ResolvePaths()
 			if err != nil {
 				return err
 			}
-			global, err := config.LoadGlobal(paths)
-			if err != nil {
-				return err
-			}
-			res, err := profile.NewResolver(paths, global)
-			if err != nil {
-				return err
-			}
-			id, err := repo.ResolveIdentity(cmd.Context(), repoPath)
-			if err != nil {
-				return err
-			}
-			h, err := res.Resolve("", id)
-			if err != nil {
-				return err
-			}
+
 			ovFile, err := h.OverrideFileForRepo(id)
 			if err != nil {
 				return err
 			}
-			if !filepath.IsAbs(ovFile) {
-				return fmt.Errorf("override path %q must be absolute", ovFile)
-			}
-			if err := os.MkdirAll(filepath.Dir(ovFile), 0o700); err != nil {
-				return err
-			}
-			if info, err := os.Lstat(ovFile); err == nil {
-				if info.Mode()&os.ModeSymlink != 0 {
-					return fmt.Errorf("override path %q must not be a symlink", ovFile)
-				}
-			} else if os.IsNotExist(err) {
-				f, cErr := os.OpenFile(ovFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-				if cErr != nil && !os.IsExist(cErr) {
-					return cErr
-				}
-				if cErr == nil {
-					header := fmt.Sprintf("# Override: %s (%s)\n\n- Add repo-specific rules here without dirtying git status.\n", id.DisplayName, id.RepoID)
-					_, wErr := f.WriteString(header)
-					clErr := f.Close()
-					if wErr != nil {
-						return wErr
-					}
-					if clErr != nil {
-						return clErr
-					}
-				}
-			} else {
-				return err
-			}
 			editor := os.Getenv("EDITOR")
 			if editor == "" {
-				fmt.Println(ovFile)
+				if _, err := profile.PrepareOverrideFile(h, id); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), ovFile)
 				return nil
 			}
-			if !filepath.IsAbs(editor) && strings.ContainsAny(editor, `/\`) {
-				return fmt.Errorf("refusing relative EDITOR path %q containing path separator", editor)
+			c, err := profile.BuildEditorCommand(cmd.Context(), editor, ovFile)
+			if err != nil {
+				return err
 			}
-			c := exec.CommandContext(cmd.Context(), editor, "--", ovFile)
+			if _, err := profile.PrepareOverrideFile(h, id); err != nil {
+				return err
+			}
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
@@ -160,6 +119,7 @@ func newOverrideCmd() *cobra.Command {
 		},
 	}
 	edit.Flags().StringVar(&repoPath, "repo", ".", "Repository path")
+	edit.Flags().StringVar(&explicitProfile, "profile", "", "Explicit profile override")
 	cmd.AddCommand(edit)
 	return cmd
 }

@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/b92c/bbstack/internal/compiler"
-	"github.com/b92c/bbstack/internal/config"
-	"github.com/b92c/bbstack/internal/profile"
+	"github.com/b92c/bbstack/internal/dlp"
+	"github.com/b92c/bbstack/internal/embeddings"
 	"github.com/b92c/bbstack/internal/repo"
+	"github.com/b92c/bbstack/internal/retrieval"
 	"github.com/b92c/bbstack/internal/skills"
 	"github.com/spf13/cobra"
 )
@@ -27,23 +27,29 @@ func newExplainCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			out := cmd.OutOrStdout()
 			if asJSON {
 				b, _ := json.MarshalIndent(res, "", "  ")
-				fmt.Println(string(b))
+				_, _ = fmt.Fprintln(out, string(b))
 				return nil
 			}
-			fmt.Printf("Profile:     %s (quarantined=%v)\n", res.Profile, res.Quarantined)
-			fmt.Printf("Repo:        %s (%s)\n", res.RepoName, res.RepoID)
-			fmt.Printf("Stack:       %v\n", res.Stack.Languages)
-			fmt.Printf("TokenBudget: %d / %d used\n", res.BudgetUsed, res.BudgetLimit)
-			fmt.Println("\nIncluded:")
+			clean := dlp.SanitizeTerminalLine
+			langs := make([]string, len(res.Stack.Languages))
+			for i, l := range res.Stack.Languages {
+				langs[i] = clean(l)
+			}
+			_, _ = fmt.Fprintf(out, "Profile:     %s (quarantined=%v)\n", clean(res.Profile), res.Quarantined)
+			_, _ = fmt.Fprintf(out, "Repo:        %s (%s)\n", clean(res.RepoName), clean(res.RepoID))
+			_, _ = fmt.Fprintf(out, "Stack:       %v\n", langs)
+			_, _ = fmt.Fprintf(out, "TokenBudget: %d / %d used\n", res.BudgetUsed, res.BudgetLimit)
+			_, _ = fmt.Fprintln(out, "\nIncluded:")
 			for _, it := range res.IncludedItems {
-				fmt.Printf("  - [%-8s] %-24s %4d tok (%s)\n", it.Layer, it.ID, it.Tokens, it.Reason)
+				_, _ = fmt.Fprintf(out, "  - [%-8s] %-24s %4d tok (%s)\n", clean(it.Layer), clean(it.ID), it.Tokens, clean(it.Reason))
 			}
 			if len(res.OmittedItems) > 0 {
-				fmt.Println("\nOmitted:")
+				_, _ = fmt.Fprintln(out, "\nOmitted:")
 				for _, it := range res.OmittedItems {
-					fmt.Printf("  - [%-8s] %-24s %4d tok (%s)\n", it.Layer, it.ID, it.Tokens, it.Reason)
+					_, _ = fmt.Fprintf(out, "  - [%-8s] %-24s %4d tok (%s)\n", clean(it.Layer), clean(it.ID), it.Tokens, clean(it.Reason))
 				}
 			}
 			return nil
@@ -72,7 +78,7 @@ func newExportPromptCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Println(res.Markdown)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), res.Markdown)
 			return nil
 		},
 	}
@@ -84,32 +90,13 @@ func newExportPromptCmd() *cobra.Command {
 }
 
 func compileForCLI(cmd *cobra.Command, repoPath, taskHint, explicitProfile string, budget int, includeNative bool) (compiler.CompileResult, error) {
+	h, id, err := resolveHandleForCLI(cmd.Context(), repoPath, explicitProfile)
+	if err != nil {
+		return compiler.CompileResult{}, err
+	}
+	paths := h.Paths()
 	if repoPath == "" || repoPath == "." {
-		wd, err := os.Getwd()
-		if err != nil {
-			return compiler.CompileResult{}, err
-		}
-		repoPath = wd
-	}
-	paths, err := config.ResolvePaths()
-	if err != nil {
-		return compiler.CompileResult{}, err
-	}
-	global, err := config.LoadGlobal(paths)
-	if err != nil {
-		return compiler.CompileResult{}, err
-	}
-	resolver, err := profile.NewResolver(paths, global)
-	if err != nil {
-		return compiler.CompileResult{}, err
-	}
-	id, err := repo.ResolveIdentity(cmd.Context(), repoPath)
-	if err != nil {
-		return compiler.CompileResult{}, err
-	}
-	h, err := resolver.Resolve(explicitProfile, id)
-	if err != nil {
-		return compiler.CompileResult{}, err
+		repoPath = id.RootPath
 	}
 	fp := repo.DetectStack(cmd.Context(), id, repoPath, paths.IndexCacheDir(), h.IsQuarantined())
 
@@ -117,21 +104,43 @@ func compileForCLI(cmd *cobra.Command, repoPath, taskHint, explicitProfile strin
 	if !h.IsQuarantined() {
 		profileSkillsDir = paths.ProfileSkillsDir(h.Name())
 	}
-	var packDirs []string
-	if entries, err := os.ReadDir(paths.PacksDir()); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				packDirs = append(packDirs, filepath.Join(paths.PacksDir(), e.Name(), "skills"))
+	cat, loadErrs := skills.LoadLayered(paths.SkillsDir(), skills.LoadPackSkillDirs(paths.PacksDir()), profileSkillsDir)
+	for _, le := range loadErrs {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warn: %s\n", dlp.SanitizeTerminalLine(le.Error()))
+	}
+
+	var mems []compiler.MemorySnippet
+	if !h.IsQuarantined() && h.DBPath() != "" {
+		linfo, statErr := os.Lstat(h.DBPath())
+		if statErr != nil {
+			if !os.IsNotExist(statErr) {
+				return compiler.CompileResult{}, statErr
+			}
+		} else {
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				return compiler.CompileResult{}, fmt.Errorf("database path %q must not be a symlink", h.DBPath())
+			}
+			var emb embeddings.Embedder
+			if h.Config().Context.Embeddings == "disabled" {
+				emb = embeddings.NoopEmbedder{}
+			} else {
+				emb = embeddings.NewLazyLocalEmbedder(h.Config().Context.EmbeddingModel, paths.ModelsCacheDir())
+			}
+			eng := retrieval.NewEngine(emb)
+			defer eng.Close()
+			mems, err = eng.TopMemoriesForContext(cmd.Context(), h, id, taskHint, 8)
+			if err != nil {
+				return compiler.CompileResult{}, err
 			}
 		}
 	}
-	cat, _ := skills.LoadLayered(paths.SkillsDir(), packDirs, profileSkillsDir)
 
 	return compiler.Compile(compiler.CompileRequest{
 		Handle:            h,
 		Repo:              id,
 		Stack:             fp,
 		Catalog:           cat,
+		Memories:          mems,
 		TaskHint:          taskHint,
 		TokenBudget:       budget,
 		IncludeNativeDocs: includeNative,

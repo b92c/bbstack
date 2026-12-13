@@ -97,3 +97,35 @@ func TestLoader_RejectsIDMismatchL3EscapeAndNonGlobalLocked(t *testing.T) {
 		t.Fatal("expected locked: true to be stripped in non-global layer")
 	}
 }
+
+func TestLoadPackSkillDirs_RejectsSymlinkEscapes(t *testing.T) {
+	root := t.TempDir()
+	packsDir := filepath.Join(root, "packs")
+	outsideDir := filepath.Join(root, "outside-skills")
+	_ = os.MkdirAll(outsideDir, 0o700)
+
+	// Valid pack
+	validSkills := filepath.Join(packsDir, "valid-pack", "skills")
+	_ = os.MkdirAll(validSkills, 0o700)
+
+	// Pack whose skills dir is a symlink escaping packsDir
+	evilPack := filepath.Join(packsDir, "evil-pack")
+	_ = os.MkdirAll(evilPack, 0o700)
+	if err := os.Symlink(outsideDir, filepath.Join(evilPack, "skills")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinked pack dir
+	if err := os.Symlink(outsideDir, filepath.Join(packsDir, "symlink-pack")); err != nil {
+		t.Fatal(err)
+	}
+
+	dirs := LoadPackSkillDirs(packsDir)
+	if len(dirs) != 1 {
+		t.Fatalf("expected only 1 valid pack dir, got %v", dirs)
+	}
+	realValid, _ := filepath.EvalSymlinks(validSkills)
+	if dirs[0] != realValid {
+		t.Fatalf("expected %q, got %q", realValid, dirs[0])
+	}
+}

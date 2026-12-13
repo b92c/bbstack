@@ -2,13 +2,10 @@ package tui
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"regexp"
 	"strings"
-	"time"
-	"unicode"
 
+	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/dream"
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/storage"
@@ -17,13 +14,14 @@ import (
 )
 
 type ReviewModel struct {
-	ctx       context.Context
-	handle    *profile.Handle
-	store     *storage.Store
-	proposals []dream.PromotionProposal
-	idx       int
-	statusMsg string
-	done      bool
+	ctx           context.Context
+	handle        *profile.Handle
+	store         *storage.Store
+	proposals     []dream.PromotionProposal
+	idx           int
+	statusMsg     string
+	confirmAction string // "" | "approve" | "reject"
+	done          bool
 }
 
 func RunReviewTUI(ctx context.Context, h *profile.Handle, st *storage.Store, props []dream.PromotionProposal) error {
@@ -46,27 +44,51 @@ func (m ReviewModel) Init() tea.Cmd { return nil }
 func (m ReviewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		switch msg.String() {
-		case "q", "ctrl+c":
+		key := msg.String()
+		if key == "ctrl+c" {
+			m.done = true
+			return m, tea.Quit
+		}
+		if m.confirmAction != "" {
+			switch key {
+			case "y", "Y":
+				prop := m.proposals[m.idx]
+				action := m.confirmAction
+				m.confirmAction = ""
+				switch action {
+				case "approve":
+					if err := dream.ApplyPromotion(m.ctx, m.handle, m.store, prop); err != nil {
+						m.statusMsg = "Error: " + err.Error()
+					} else {
+						m.statusMsg = "Approved & patched: " + prop.TargetSkillPath
+						m.advance()
+					}
+				case "reject":
+					if err := dream.RejectProposal(m.ctx, m.store, prop.ProposalID); err != nil {
+						m.statusMsg = "Error: " + err.Error()
+					} else {
+						m.statusMsg = "Rejected " + prop.ProposalID
+						m.advance()
+					}
+				}
+			case "n", "N", "esc", "enter":
+				m.confirmAction = ""
+				m.statusMsg = "Cancelled."
+			}
+			if m.done {
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+
+		switch key {
+		case "q":
 			m.done = true
 			return m, tea.Quit
 		case "a":
-			prop := m.proposals[m.idx]
-			if err := dream.ApplyPromotion(m.ctx, m.handle, m.store, prop); err != nil {
-				m.statusMsg = "Error: " + err.Error()
-			} else {
-				m.statusMsg = "Approved & patched: " + prop.TargetSkillPath
-				m.advance()
-			}
+			m.confirmAction = "approve"
 		case "r":
-			prop := m.proposals[m.idx]
-			_ = m.store.WithWriteTx(m.ctx, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(m.ctx, `UPDATE promotion_proposals SET status = 'rejected', reviewed_at = ? WHERE proposal_id = ?`,
-					time.Now().UTC().Format(time.RFC3339), prop.ProposalID)
-				return err
-			})
-			m.statusMsg = "Rejected " + prop.ProposalID
-			m.advance()
+			m.confirmAction = "reject"
 		case "s":
 			m.statusMsg = "Skipped"
 			m.advance()
@@ -86,41 +108,32 @@ func (m *ReviewModel) advance() {
 	}
 }
 
-var ansiEscapeRe = regexp.MustCompile(`\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])`)
-
-// sanitizeTerminalText strips ANSI/OSC escape sequences and unsafe control characters (except \n and \t).
-func sanitizeTerminalText(s string) string {
-	stripped := ansiEscapeRe.ReplaceAllString(s, "")
-	var sb strings.Builder
-	sb.Grow(len(stripped))
-	for _, r := range stripped {
-		if r == '\n' || r == '\t' {
-			sb.WriteRune(r)
-			continue
-		}
-		if r == '\r' || unicode.IsControl(r) {
-			continue
-		}
-		sb.WriteRune(r)
-	}
-	return sb.String()
-}
-
 func (m ReviewModel) View() string {
+	cleanLine := dlp.SanitizeTerminalLine
+	cleanText := dlp.SanitizeTerminalText
+
 	if m.done {
-		return sanitizeTerminalText(m.statusMsg) + "\nReview session complete.\n"
+		return cleanLine(m.statusMsg) + "\nReview session complete.\n"
 	}
 	prop := m.proposals[m.idx]
 	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63"))
 	var sb strings.Builder
 	sb.WriteString(titleStyle.Render(fmt.Sprintf("bbstack dream review (%d/%d)", m.idx+1, len(m.proposals))))
 	sb.WriteString("\n\n")
-	fmt.Fprintf(&sb, "Target:    %s\n", sanitizeTerminalText(prop.TargetSkillPath))
-	fmt.Fprintf(&sb, "Rationale: %s\n\n", sanitizeTerminalText(prop.Rationale))
-	sb.WriteString(sanitizeTerminalText(prop.ProposedDiff))
-	sb.WriteString("\n\n[a] Approve & Patch   [r] Reject   [s] Skip   [q] Quit\n")
+	fmt.Fprintf(&sb, "Target:    %s\n", cleanLine(prop.TargetSkillPath))
+	fmt.Fprintf(&sb, "Rationale: %s\n\n", cleanLine(prop.Rationale))
+	sb.WriteString(cleanText(prop.ProposedDiff))
+
+	switch m.confirmAction {
+	case "approve":
+		fmt.Fprintf(&sb, "\n\nApprove & patch %s (%s)? [y/N]\n", cleanLine(prop.TargetSkillPath), cleanLine(prop.ProposalID))
+	case "reject":
+		fmt.Fprintf(&sb, "\n\nReject promotion proposal %s? [y/N]\n", cleanLine(prop.ProposalID))
+	default:
+		sb.WriteString("\n\n[a] Approve & Patch   [r] Reject   [s] Skip   [q] Quit\n")
+	}
 	if m.statusMsg != "" {
-		sb.WriteString("\n" + sanitizeTerminalText(m.statusMsg) + "\n")
+		sb.WriteString("\n" + cleanLine(m.statusMsg) + "\n")
 	}
 	return sb.String()
 }

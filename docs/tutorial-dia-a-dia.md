@@ -178,6 +178,7 @@ Ao abrir o **OpenCode** ou **Gemini CLI** na mesma pasta:
 
 ```bash
 bbstack memory search "webhook N+1" --repo .
+bbstack memory list --repo . --pinned
 ```
 
 ### 3. Corrigir ou invalidar uma memória obsoleta na hora
@@ -300,9 +301,9 @@ O pipeline de consolidação:
 bbstack dream review --profile personal
 ```
 
-Na interface interativa você vê o *diff* exato para o `SKILL.md` do perfil e decide com uma tecla:
-- **`a`** — Aprovar e aplicar patch atomicamente (com backup `.bak` e validação de schema em memória antes de gravar).
-- **`r`** — Rejeitar proposta.
+Na interface interativa você vê o *diff* exato para o `SKILL.md` do perfil e decide com confirmação `[y/N]`:
+- **`a`** — Aprovar e aplicar patch atomicamente (com confirmação `y`/`N`, backup `.bak` e validação de schema em memória antes de gravar).
+- **`r`** — Rejeitar proposta (com confirmação `y`/`N`, retornando o aprendizado para `verified`).
 - **`s`** — Pular para revisar depois.
 - **`q`** — Sair.
 
@@ -311,6 +312,27 @@ Para acompanhar histórico de execuções, tokens e custo estimado:
 ```bash
 bbstack dream report --profile personal
 ```
+
+### 4. Painel Interativo no Terminal (`bbstack dashboard` / `tui`)
+
+Se preferir gerenciar tudo em um único painel interativo travado no perfil e repositório atual:
+
+```bash
+bbstack dashboard --repo .
+# ou via alias:
+bbstack tui --profile personal
+```
+
+Navegue entre as **6 abas** com `1`–`6` ou `Tab` / `Shift+Tab`:
+1. **Overview (`1`)** — Perfil ativo, `repo_id`, stack detectada, status de quarentena e orçamento de tokens (`compiler.Compile`).
+2. **Memories (`2`)** — Lista de memórias, filtro em tempo real (`/`), inspeção (`Enter`), fixar/desafixar (`p`) e esquecer (`f` com confirmação `y`/`N`).
+3. **Skills (`3`)** — Catálogo com pontuação de roteamento para o repositório, status de lint e alternância de preview `L1`/`L2` (`v`).
+4. **Override (`4`)** — Pré-visualização do override externo e abertura segura no `$EDITOR` (`e`).
+5. **Dream (`5`)** — Promoções pendentes (`a` para aprovar com confirmação `y`/`N`, `r` para rejeitar com confirmação `y`/`N`, `s` para pular) e histórico de `dream_runs`.
+6. **Audit / Health (`6`)** — Últimos eventos DLP do perfil atual e checagens de saúde isoladas ao perfil.
+
+> [!NOTE]
+> Em repositórios desconhecidos (**`quarantine`**), o `bbstack dashboard` trava automaticamente em modo **Overview somente leitura** — bloqueando troca de abas, abertura do SQLite, overrides, logs de auditoria e `git status`.
 
 ---
 
@@ -322,7 +344,9 @@ bbstack dream report --profile personal
 | **Antes de codar** | `bbstack explain --repo . --task "..."` | Mostra perfil ativo, stack, memórias e uso de tokens. |
 | **Regra local do repo** | `bbstack override edit --repo .` | Notas do projeto sem sujar `git status` ou `.gitignore`. |
 | **Fixar aprendizado** | `bbstack remember "..." --pin` | Salva regra verificada que sobrevive entre agentes e sessões. |
+| **Listar memórias** | `bbstack memory list --repo .` | Lista memórias ativas/fixadas isoladas ao repositório e perfil. |
 | **Buscar decisão** | `bbstack memory search "termo"` | Busca híbrida (FTS5 + embeddings locais) no perfil atual. |
 | **Chat web sem MCP** | `bbstack export-prompt --repo . --budget 4000 \| pbcopy` | Exporta contexto enxuto para copiar/colar em qualquer LLM. |
 | **Checar segurança** | `bbstack doctor` e `bbstack audit` | Valida isolamento, segredos redigidos e saúde das skills. |
+| **Painel interativo** | `bbstack dashboard --repo .` (`bbstack tui`) | Controla Overview, Memories, Skills, Override, Dream e Audit/Health em uma TUI isolada por perfil. |
 | **Fim da semana** | `bbstack dream run --now` -> `bbstack dream review` | Consolida sessões com Git ground truth e promove skills via TUI. |

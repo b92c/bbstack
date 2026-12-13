@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -85,11 +86,81 @@ func (e *Engine) InvalidateLearning(profileName, learningID string) {
 }
 
 func (e *Engine) TopMemoriesForContext(ctx context.Context, h *profile.Handle, id repo.Identity, taskHint string, limit int) ([]compiler.MemorySnippet, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 100 {
+		limit = 100
+	}
 	st, err := e.StoreFor(ctx, h)
 	if err != nil {
 		return nil, err
 	}
-	return st.TopLearningsForContext(ctx, id.RepoID, limit)
+	top, err := st.TopLearningsForContext(ctx, id.RepoID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(taskHint) == "" {
+		return top, nil
+	}
+
+	hits, searchErr := e.SearchMemory(ctx, h, id.RepoID, taskHint, "", limit)
+	if searchErr != nil || len(hits) == 0 {
+		return top, nil
+	}
+
+	out := make([]compiler.MemorySnippet, 0, limit)
+	seen := make(map[string]struct{}, limit*2)
+	pinnedByID := make(map[string]bool, len(top))
+	for _, m := range top {
+		if m.Pinned {
+			pinnedByID[m.LearningID] = true
+		}
+	}
+
+	// Reserve slots for task-matched hits before backfilling general pinned items,
+	// so taskHint remains effective even when >= limit memories are pinned.
+	taskReserve := min(len(hits), max(1, limit/2))
+	pinnedBudget := limit - taskReserve
+
+	for _, m := range top {
+		if !m.Pinned || len(out) >= pinnedBudget {
+			continue
+		}
+		if _, ok := seen[m.LearningID]; !ok {
+			seen[m.LearningID] = struct{}{}
+			out = append(out, m)
+		}
+	}
+	for _, r := range hits {
+		if _, ok := seen[r.LearningID]; ok {
+			continue
+		}
+		seen[r.LearningID] = struct{}{}
+		out = append(out, compiler.MemorySnippet{
+			LearningID: r.LearningID,
+			Scope:      r.Scope,
+			Kind:       r.Kind,
+			Title:      r.Title,
+			Content:    r.Content,
+			Score:      r.Score,
+			Pinned:     r.Pinned || pinnedByID[r.LearningID],
+		})
+		if len(out) == limit {
+			return out, nil
+		}
+	}
+	for _, m := range top {
+		if _, ok := seen[m.LearningID]; ok {
+			continue
+		}
+		seen[m.LearningID] = struct{}{}
+		out = append(out, m)
+		if len(out) == limit {
+			return out, nil
+		}
+	}
+	return out, nil
 }
 
 // SearchMemory executes hybrid FTS5 + Cosine RRF retrieval within the profile (and repoID for repo-scoped learnings),
@@ -107,6 +178,11 @@ func (e *Engine) SearchMemory(ctx context.Context, h *profile.Handle, repoID str
 	}
 
 	lexHits, lexErr := st.SearchFTS5(ctx, query, kind, repoID, limit*3)
+	if lexErr == nil && len(lexHits) == 0 && storage.HasMultipleFTS5Tokens(query) {
+		if orHits, orErr := st.SearchFTS5Any(ctx, query, kind, repoID, limit*3); orErr == nil {
+			lexHits = orHits
+		}
+	}
 
 	// Attempt semantic query embedding with strict 30ms timeout guardrail unless embeddings are disabled
 	var vecHits []scoredID
@@ -193,6 +269,7 @@ func (e *Engine) SearchMemory(ctx context.Context, h *profile.Handle, repoID str
 				Score:      l.Score,
 				Confidence: l.Confidence,
 				Status:     l.Status,
+				Pinned:     l.Pinned,
 			},
 			score: s,
 		})
@@ -233,8 +310,8 @@ func (e *Engine) RecordEvent(ctx context.Context, h *profile.Handle, id repo.Ide
 		kind = evType
 	}
 	title := summary
-	if len(title) > 100 {
-		title = title[:97] + "..."
+	if runes := []rune(title); len(runes) > 100 {
+		title = string(runes[:97]) + "..."
 	}
 	saved, err := st.SaveLearning(ctx, storage.Learning{
 		Scope:      "repo", // Guardrail: agent events are strictly repo-scoped candidates

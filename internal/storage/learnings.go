@@ -200,7 +200,7 @@ func (s *Store) TopLearningsForContext(ctx context.Context, repoID string, limit
 		FROM (
 			SELECT learning_id, scope, kind, title, content, score, pinned, 1 AS prio
 			FROM learnings
-			WHERE status IN ('active','verified','promotion_pending') AND repo_id = ?
+			WHERE status IN ('active','verified','promotion_pending') AND scope = 'repo' AND repo_id = ?
 			UNION ALL
 			SELECT learning_id, scope, kind, title, content, score, pinned, 0 AS prio
 			FROM learnings
@@ -229,10 +229,18 @@ func (s *Store) TopLearningsForContext(ctx context.Context, repoID string, limit
 
 // SearchFTS5 executes a sanitized FTS5 BM25 search within the profile, isolated to repoID for repo-scoped learnings.
 func (s *Store) SearchFTS5(ctx context.Context, query string, kind string, repoID string, limit int) ([]Learning, error) {
+	return s.searchFTS5WithQuery(ctx, SanitizeFTS5Query(query), kind, repoID, limit)
+}
+
+// SearchFTS5Any executes an OR-joined FTS5 BM25 search for natural-language multi-word queries.
+func (s *Store) SearchFTS5Any(ctx context.Context, query string, kind string, repoID string, limit int) ([]Learning, error) {
+	return s.searchFTS5WithQuery(ctx, SanitizeFTS5QueryOR(query), kind, repoID, limit)
+}
+
+func (s *Store) searchFTS5WithQuery(ctx context.Context, q string, kind string, repoID string, limit int) ([]Learning, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	q := SanitizeFTS5Query(query)
 	sqlStr := `
 		SELECT l.learning_id, l.scope, COALESCE(l.repo_id, ''), l.kind, l.title, l.content, l.tags_json,
 		       l.status, l.pinned, l.score, l.confidence
@@ -348,6 +356,179 @@ func (s *Store) DeleteLearningFromSearch(ctx context.Context, learningID string)
 		if _, err := tx.ExecContext(ctx, `UPDATE learnings SET status = 'rejected', updated_at = ? WHERE learning_id = ?`,
 			time.Now().UTC().Format(time.RFC3339), learningID); err != nil {
 			return err
+		}
+		_, _ = tx.ExecContext(ctx, `DELETE FROM learnings_fts WHERE learning_id = ?`, learningID)
+		_, _ = tx.ExecContext(ctx, `DELETE FROM learning_embeddings WHERE learning_id = ?`, learningID)
+		return nil
+	})
+}
+
+// ListFilter configures filtered listing of learnings with strict repo isolation.
+type ListFilter struct {
+	RepoID     string
+	Kind       string
+	Scope      string
+	PinnedOnly bool
+	Status     string
+	Limit      int
+}
+
+func isValidLearningKind(kind string) bool {
+	switch kind {
+	case "rule", "decision", "anti_pattern", "pitfall", "preference":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidLearningScope(scope string) bool {
+	switch scope {
+	case "repo", "profile", "stack":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidLearningStatus(status string) bool {
+	switch status {
+	case "candidate", "active", "verified", "needs_revalidation",
+		"promotion_pending", "promoted", "superseded", "deprecated", "rejected":
+		return true
+	default:
+		return false
+	}
+}
+
+// ListLearnings returns persisted learnings matching f while strictly isolating repo-scoped rows to f.RepoID.
+func (s *Store) ListLearnings(ctx context.Context, f ListFilter) ([]Learning, error) {
+	if f.Kind != "" && !isValidLearningKind(f.Kind) {
+		return nil, fmt.Errorf("invalid kind %q (expected rule|decision|anti_pattern|pitfall|preference)", f.Kind)
+	}
+	if f.Scope != "" && !isValidLearningScope(f.Scope) {
+		return nil, fmt.Errorf("invalid scope %q (expected repo|profile|stack)", f.Scope)
+	}
+	if f.Status != "" && f.Status != "all" && !isValidLearningStatus(f.Status) {
+		return nil, fmt.Errorf("invalid status %q", f.Status)
+	}
+
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 500 {
+		limit = 500
+	}
+
+	sqlStr := `
+		SELECT learning_id, scope, COALESCE(repo_id, ''), kind, title, content, tags_json,
+		       COALESCE(dep_constraints, ''), status, pinned, score, confidence,
+		       retrieval_count, positive_evidence, negative_evidence,
+		       COALESCE(last_accessed_at, ''), COALESCE(last_validated_at, ''),
+		       created_at, updated_at
+		FROM learnings
+		WHERE (scope != 'repo' OR repo_id = ?)`
+	args := []any{f.RepoID}
+
+	switch f.Status {
+	case "":
+		sqlStr += ` AND status IN ('active','verified','promotion_pending')`
+	case "all":
+		// Include all statuses
+	default:
+		sqlStr += ` AND status = ?`
+		args = append(args, f.Status)
+	}
+
+	if f.Kind != "" {
+		sqlStr += ` AND kind = ?`
+		args = append(args, f.Kind)
+	}
+	if f.Scope != "" {
+		sqlStr += ` AND scope = ?`
+		args = append(args, f.Scope)
+	}
+	if f.PinnedOnly {
+		sqlStr += ` AND pinned = 1`
+	}
+
+	sqlStr += ` ORDER BY pinned DESC, score DESC, updated_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.readerDB.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []Learning{}
+	for rows.Next() {
+		var l Learning
+		var tagsRaw, depsRaw string
+		var pinned int
+		if err := rows.Scan(
+			&l.LearningID, &l.Scope, &l.RepoID, &l.Kind, &l.Title, &l.Content, &tagsRaw,
+			&depsRaw, &l.Status, &pinned, &l.Score, &l.Confidence,
+			&l.RetrievalCount, &l.PositiveEvidence, &l.NegativeEvidence,
+			&l.LastAccessedAt, &l.LastValidatedAt, &l.CreatedAt, &l.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		l.Pinned = pinned == 1
+		_ = json.Unmarshal([]byte(tagsRaw), &l.Tags)
+		if depsRaw != "" && depsRaw != "null" {
+			_ = json.Unmarshal([]byte(depsRaw), &l.DepConstraints)
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// SetPinned toggles the pinned flag for a learning, enforcing repo-scope isolation.
+func (s *Store) SetPinned(ctx context.Context, learningID, repoID string, pinned bool) error {
+	pinnedInt := 0
+	if pinned {
+		pinnedInt = 1
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE learnings
+			SET pinned = ?, updated_at = ?
+			WHERE learning_id = ? AND (scope != 'repo' OR repo_id = ?)
+		`, pinnedInt, now, learningID, repoID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("learning %q not found or belongs to another repository", learningID)
+		}
+		return nil
+	})
+}
+
+// DeleteLearningForRepo soft-deletes (rejects) a learning and purges its search indices, enforcing repo-scope isolation.
+func (s *Store) DeleteLearningForRepo(ctx context.Context, learningID, repoID string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE learnings
+			SET status = 'rejected', updated_at = ?
+			WHERE learning_id = ? AND (scope != 'repo' OR repo_id = ?)
+		`, now, learningID, repoID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("learning %q not found or belongs to another repository", learningID)
 		}
 		_, _ = tx.ExecContext(ctx, `DELETE FROM learnings_fts WHERE learning_id = ?`, learningID)
 		_, _ = tx.ExecContext(ctx, `DELETE FROM learning_embeddings WHERE learning_id = ?`, learningID)
