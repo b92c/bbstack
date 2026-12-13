@@ -8,7 +8,8 @@ import (
 
 	"github.com/b92c/bbstack/internal/adapters"
 	"github.com/b92c/bbstack/internal/config"
-	"github.com/b92c/bbstack/internal/repo"
+	"github.com/b92c/bbstack/internal/dlp"
+	"github.com/b92c/bbstack/internal/doctor"
 	"github.com/b92c/bbstack/internal/skills"
 	"github.com/spf13/cobra"
 )
@@ -90,31 +91,28 @@ func newDoctorCmd() *cobra.Command {
 
 			for _, name := range global.Profiles {
 				if _, err := config.LoadProfile(paths, name); err != nil {
-					fmt.Printf("[FAIL] Profile %q: %v\n", name, err)
+					fmt.Printf("[FAIL] Profile %q: %v\n", dlp.SanitizeTerminalLine(name), dlp.SanitizeTerminalLine(err.Error()))
 					issues++
 				} else {
-					fmt.Printf("[OK]   Profile %q validated (zero literal secrets)\n", name)
+					fmt.Printf("[OK]   Profile %q validated (zero literal secrets)\n", dlp.SanitizeTerminalLine(name))
 				}
 			}
 
 			// Check if profiles/work is tracked in a non-private/personal git repo
-			workDir := filepath.Join(paths.ProfilesConfigDir(), "work")
-			if remote, err := repo.RunGit(cmd.Context(), paths.ConfigDir, "remote", "get-url", "origin"); err == nil && remote != "" {
-				if out, err := repo.RunGit(cmd.Context(), paths.ConfigDir, "ls-files", "--", workDir); err == nil && out != "" {
-					fmt.Printf("[FAIL] profiles/work is tracked in git repo (%s)!\n", remote)
+			if gitItem := doctor.CheckProfileDirNotTracked(cmd.Context(), paths, "work"); gitItem != nil {
+				fmt.Printf("[%-4s] %s\n", dlp.SanitizeTerminalLine(gitItem.Status), dlp.SanitizeTerminalLine(gitItem.Detail))
+				if gitItem.Status == "FAIL" {
 					issues++
-				} else {
-					fmt.Printf("[OK]   profiles/work is not tracked in config git repo\n")
 				}
 			}
 
 			cat, loadErrs := skills.LoadLayered(paths.SkillsDir(), nil, "")
 			for _, le := range loadErrs {
-				fmt.Printf("[WARN] Skill load error: %v\n", le)
+				fmt.Printf("[WARN] Skill load error: %s\n", dlp.SanitizeTerminalLine(le.Error()))
 				issues++
 			}
 			for _, w := range skills.ValidateCatalog(cat) {
-				fmt.Printf("[WARN] %s\n", w)
+				fmt.Printf("[WARN] %s\n", dlp.SanitizeTerminalLine(w))
 			}
 			fmt.Printf("[OK]   Loaded %d global skills\n", len(cat))
 

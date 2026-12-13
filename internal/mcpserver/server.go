@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/b92c/bbstack/internal/compiler"
@@ -35,6 +34,7 @@ type MemoryRecord struct {
 	Score      float64 `json:"score"`
 	Confidence float64 `json:"confidence"`
 	Status     string  `json:"status"`
+	Pinned     bool    `json:"pinned,omitempty"`
 }
 
 type RecordEventResult struct {
@@ -148,14 +148,7 @@ func (s *Server) resolveRepoAndHandle(ctx context.Context, repoPath string) (rep
 }
 
 func (s *Server) loadCatalogForHandle(h *profile.Handle) map[string]skills.Skill {
-	var packDirs []string
-	if entries, err := os.ReadDir(s.opts.Paths.PacksDir()); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				packDirs = append(packDirs, filepath.Join(s.opts.Paths.PacksDir(), e.Name(), "skills"))
-			}
-		}
-	}
+	packDirs := skills.LoadPackSkillDirs(s.opts.Paths.PacksDir())
 	profileSkillsDir := ""
 	if !h.IsQuarantined() {
 		profileSkillsDir = s.opts.Paths.ProfileSkillsDir(h.Name())

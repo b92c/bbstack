@@ -2,6 +2,7 @@ package dlp
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,5 +83,50 @@ func TestRedactor_JSONSecretsAndAuthAndURISchemes(t *testing.T) {
 		if !res.Blocked || len(res.RedactedRules) == 0 {
 			t.Fatalf("expected DLP block_on_match for %q, got %+v", tc, res)
 		}
+	}
+}
+
+func TestSanitizeTerminalTextAndLine_StripsANSIBiDiAndNewlines(t *testing.T) {
+	raw := "Title\x1b[2J\x1b]52;c;ZXZpbA==\x07\u202Eevil\u2066\r\nsecond\tline"
+	text := SanitizeTerminalText(raw)
+	if strings.ContainsAny(text, "\x1b\x07\r\u202E\u2066") {
+		t.Fatalf("SanitizeTerminalText retained unsafe chars: %q", text)
+	}
+	if !strings.Contains(text, "\n") || !strings.Contains(text, "\t") {
+		t.Fatalf("SanitizeTerminalText should preserve \\n and \\t, got %q", text)
+	}
+
+	line := SanitizeTerminalLine(raw)
+	if strings.ContainsAny(line, "\x1b\x07\r\n\t\u202E\u2066") {
+		t.Fatalf("SanitizeTerminalLine retained unsafe or multi-line chars: %q", line)
+	}
+	if line != "Titleevil second line" {
+		t.Fatalf("unexpected SanitizeTerminalLine output: %q", line)
+	}
+}
+
+func TestReadBoundedTailLines_DiscardsTornFirstLineAndRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "audit.log")
+	content := "first-very-long-line-to-truncate\nsecond-complete-line\nthird-complete-line\n"
+	if err := os.WriteFile(logPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// maxBytes=45 lands inside "first-very-long-line-to-truncate", so torn prefix must be discarded
+	lines, err := ReadBoundedTailLines(logPath, 10, 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 || lines[0] != "second-complete-line" || lines[1] != "third-complete-line" {
+		t.Fatalf("expected torn first line discarded, got %v", lines)
+	}
+
+	linkPath := filepath.Join(dir, "link.log")
+	if err := os.Symlink(logPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadBoundedTailLines(linkPath, 10, 1024); err == nil {
+		t.Fatal("expected ReadBoundedTailLines to reject symlink")
 	}
 }

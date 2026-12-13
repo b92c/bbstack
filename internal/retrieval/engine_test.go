@@ -146,3 +146,158 @@ func TestEngine_CandidateStatusCrossRepoIsolationAndForgetEviction(t *testing.T)
 	}
 	_ = time.Millisecond
 }
+
+func TestTopMemoriesForContext_CombinesPinnedAndTaskMatched(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("BBSTACK_HOME", tmp)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureLayout()
+	g := config.GlobalConfig{Version: 1, UnmatchedPolicy: "quarantine", Profiles: []string{"personal"}}
+	_ = config.SaveGlobal(paths, g)
+	pCfg := config.DefaultProfileConfig("personal")
+	pCfg.Context.Embeddings = "disabled"
+	_ = config.SaveProfile(paths, pCfg)
+
+	res, _ := profile.NewResolver(paths, g)
+	id := repo.Identity{RepoID: "repo-top", DisplayName: "top", RootPath: tmp}
+	h, _ := res.Resolve("personal", id)
+
+	eng := NewEngine(embeddings.NoopEmbedder{})
+	defer eng.Close()
+	st, err := eng.StoreFor(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pinned, err := st.SaveLearning(ctx, storage.Learning{
+		Scope: "repo", RepoID: id.RepoID, Kind: "rule",
+		Title: "Pinned general invariant", Content: "Always wrap errors with %w.",
+		Tags: []string{"errors"}, Status: "verified", Pinned: true, Score: 70, Confidence: 0.9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	highOther, err := st.SaveLearning(ctx, storage.Learning{
+		Scope: "repo", RepoID: id.RepoID, Kind: "decision",
+		Title: "High score unrelated topic", Content: "Use protobuf v3 for telemetry.",
+		Tags: []string{"telemetry"}, Status: "verified", Pinned: false, Score: 95, Confidence: 0.9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskMatched, err := st.SaveLearning(ctx, storage.Learning{
+		Scope: "repo", RepoID: id.RepoID, Kind: "pitfall",
+		Title: "Rate limiter token bucket race", Content: "Guard rate_limiter refill timestamps with mutex lock",
+		Tags: []string{"rate_limiter"}, Status: "verified", Pinned: false, Score: 60, Confidence: 0.85,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty taskHint preserves TopLearningsForContext ordering (pinned DESC, score DESC)
+	noHint, err := eng.TopMemoriesForContext(ctx, h, id, "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noHint) != 2 || noHint[0].LearningID != pinned.LearningID || noHint[1].LearningID != highOther.LearningID {
+		t.Fatalf("expected [pinned, highOther] when taskHint is empty, got %+v", noHint)
+	}
+
+	// Non-empty taskHint prioritizes pinned + task-matched items without duplicates, capped at limit
+	withHint, err := eng.TopMemoriesForContext(ctx, h, id, "rate_limiter mutex", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withHint) != 2 {
+		t.Fatalf("expected 2 results capped at limit, got %d: %+v", len(withHint), withHint)
+	}
+	if withHint[0].LearningID != pinned.LearningID {
+		t.Fatalf("expected pinned item first, got %+v", withHint[0])
+	}
+	if withHint[1].LearningID != taskMatched.LearningID {
+		t.Fatalf("expected taskMatched item second, got %+v", withHint[1])
+	}
+
+	// Larger limit includes remaining top learnings without duplicating pinned or taskMatched
+	withHintAll, err := eng.TopMemoriesForContext(ctx, h, id, "Always wrap errors rate_limiter", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withHintAll) != 3 {
+		t.Fatalf("expected 3 deduplicated items, got %d: %+v", len(withHintAll), withHintAll)
+	}
+	seen := map[string]int{}
+	for _, m := range withHintAll {
+		seen[m.LearningID]++
+	}
+	if len(seen) != 3 {
+		t.Fatalf("expected unique learning IDs, got %+v", seen)
+	}
+}
+
+func TestTopMemoriesForContext_8PlusPinnedNaturalLanguageAndStackNoDup(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("BBSTACK_HOME", tmp)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureLayout()
+	g := config.GlobalConfig{Version: 1, UnmatchedPolicy: "quarantine", Profiles: []string{"personal"}}
+	_ = config.SaveGlobal(paths, g)
+	pCfg := config.DefaultProfileConfig("personal")
+	pCfg.Context.Embeddings = "disabled"
+	_ = config.SaveProfile(paths, pCfg)
+
+	res, _ := profile.NewResolver(paths, g)
+	id := repo.Identity{RepoID: "repo-8pin", DisplayName: "app", RootPath: tmp}
+	h, _ := res.Resolve("personal", id)
+
+	eng := NewEngine(embeddings.NoopEmbedder{})
+	defer eng.Close()
+	st, err := eng.StoreFor(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 9 pinned general rules
+	for i := 0; i < 9; i++ {
+		_, err := st.SaveLearning(ctx, storage.Learning{
+			Scope: "repo", RepoID: id.RepoID, Kind: "rule",
+			Title: "General pinned invariant " + string(rune('A'+i)), Content: "Follow standard convention.",
+			Status: "verified", Pinned: true, Score: 90 - float64(i), Confidence: 0.9,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seed a stack-scoped learning with RepoID set that matches "rate limiter" (without the word "implement")
+	rateLimiter, err := st.SaveLearning(ctx, storage.Learning{
+		Scope: "stack", RepoID: id.RepoID, Kind: "pitfall",
+		Title: "Rate limiter burst config", Content: "Always configure burst capacity on the rate limiter.",
+		Tags: []string{"ratelimit"}, Status: "verified", Pinned: true, Score: 65, Confidence: 0.9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Natural-language taskHint must match via OR fallback and not be crowded out by 9 pinned rules
+	got, err := eng.TopMemoriesForContext(ctx, h, id, "implement rate limiter", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 8 {
+		t.Fatalf("expected 8 items, got %d", len(got))
+	}
+	foundCount := 0
+	for _, m := range got {
+		if m.LearningID == rateLimiter.LearningID {
+			foundCount++
+			if !m.Pinned {
+				t.Fatalf("expected Pinned=true preserved on task-matched memory %s", m.LearningID)
+			}
+		}
+	}
+	if foundCount != 1 {
+		t.Fatalf("expected rateLimiter exactly once in TopMemoriesForContext, got %d: %+v", foundCount, got)
+	}
+}

@@ -191,6 +191,10 @@ bbstack override edit --repo .
 # Persist an explicit, human-verified rule (pinned = exempt from temporal decay)
 bbstack remember "Always use BEGIN IMMEDIATE in SQLite WAL write transactions" --pin
 
+# List and filter persisted memories for the active repo/profile
+bbstack memory list
+bbstack memory list --pinned --kind rule --json
+
 # Hybrid search (FTS5 BM25 + pure-Go cosine RRF)
 bbstack memory search "SQLITE_BUSY WAL"
 bbstack memory inspect lrn-813ded66a739
@@ -223,7 +227,26 @@ bbstack dream review --profile personal
 bbstack dream report --profile personal
 ```
 
-### 5. Universal Fallback (Models Without MCP)
+### 5. Interactive Terminal Dashboard (`bbstack dashboard` / `tui`)
+
+Launch the single-profile interactive TUI control plane for the current repository:
+
+```bash
+bbstack dashboard --repo .
+# alias:
+bbstack tui --profile personal
+```
+
+- **6 Views (`1`-`6` or `Tab`/`Shift+Tab`)**:
+  1. **Overview**: active profile, repo identity, detected stack, quarantine status, and `compiler.Compile` token budget breakdown.
+  2. **Memories**: list repo/profile memories, live text filter (`/`), inspect (`Enter`), pin/unpin (`p`), and forget (`f` with `y`/`N` confirmation).
+  3. **Skills**: catalog with `skills.Route` match score, lint status, and `L1`/`L2` preview toggle (`v`).
+  4. **Override**: inspect external repo override and edit safely in `$EDITOR` (`e`).
+  5. **Dream**: approve (`a` with `y`/`N` confirmation), reject (`r`), or skip (`s`) pending skill promotions and view recent `dream_runs`.
+  6. **Audit / Health**: profile-scoped DLP audit trail and single-profile `doctor` checks.
+- **Quarantine Lock**: untrusted/quarantined repos are locked to a read-only **Overview** (tabs, SQLite, overrides, audit logs, and `git status` disabled).
+
+### 6. Universal Fallback (Models Without MCP)
 
 ```bash
 bbstack export-prompt --repo . --task "implement rate limiter" --budget 4000 | pbcopy

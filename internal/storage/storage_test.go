@@ -157,3 +157,198 @@ func TestStore_EncryptionFailClosedAndFTS5Punctuation(t *testing.T) {
 		}
 	}
 }
+
+func TestStore_ListLearningsFiltersOrderingAndCrossRepoIsolation(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("BBSTACK_HOME", tmp)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureLayout()
+	g := config.GlobalConfig{Version: 1, UnmatchedPolicy: "quarantine", Profiles: []string{"personal"}}
+	_ = config.SaveGlobal(paths, g)
+	_ = config.SaveProfile(paths, config.DefaultProfileConfig("personal"))
+
+	res, err := profile.NewResolver(paths, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := res.Resolve("personal", repo.Identity{RepoID: "repo-a", RootPath: tmp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	lRepoAPinned, err := st.SaveLearning(ctx, Learning{
+		Scope: "repo", RepoID: "repo-a", Kind: "rule",
+		Title: "Repo A pinned rule", Content: "Content A1",
+		Status: "verified", Pinned: true, Score: 60, Confidence: 0.8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lRepoAHigh, err := st.SaveLearning(ctx, Learning{
+		Scope: "repo", RepoID: "repo-a", Kind: "pitfall",
+		Title: "Repo A high score pitfall", Content: "Content A2",
+		Status: "active", Pinned: false, Score: 92, Confidence: 0.9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lProfile, err := st.SaveLearning(ctx, Learning{
+		Scope: "profile", Kind: "preference",
+		Title: "Profile preference", Content: "Content P1",
+		Status: "promotion_pending", Pinned: false, Score: 75, Confidence: 0.7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lCandidate, err := st.SaveLearning(ctx, Learning{
+		Scope: "repo", RepoID: "repo-a", Kind: "decision",
+		Title: "Candidate decision", Content: "Content Cand",
+		Status: "candidate", Pinned: false, Score: 99, Confidence: 0.5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lRepoB, err := st.SaveLearning(ctx, Learning{
+		Scope: "repo", RepoID: "repo-b", Kind: "rule",
+		Title: "Repo B secret rule", Content: "Content B",
+		Status: "verified", Pinned: true, Score: 99, Confidence: 0.95,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Default list for repo-a: ordered by pinned DESC, score DESC; excludes candidate and repo-b
+	got, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a"})
+	if err != nil {
+		t.Fatalf("ListLearnings default: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 items for repo-a, got %d: %+v", len(got), got)
+	}
+	if got[0].LearningID != lRepoAPinned.LearningID || got[1].LearningID != lRepoAHigh.LearningID || got[2].LearningID != lProfile.LearningID {
+		t.Fatalf("unexpected ordering: %+v", got)
+	}
+
+	// PinnedOnly filter
+	pinnedOnly, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a", PinnedOnly: true})
+	if err != nil || len(pinnedOnly) != 1 || pinnedOnly[0].LearningID != lRepoAPinned.LearningID {
+		t.Fatalf("PinnedOnly filter mismatch: err=%v got=%+v", err, pinnedOnly)
+	}
+
+	// Kind & Scope filters
+	byKind, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a", Kind: "pitfall"})
+	if err != nil || len(byKind) != 1 || byKind[0].LearningID != lRepoAHigh.LearningID {
+		t.Fatalf("Kind filter mismatch: err=%v got=%+v", err, byKind)
+	}
+	byScope, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a", Scope: "profile"})
+	if err != nil || len(byScope) != 1 || byScope[0].LearningID != lProfile.LearningID {
+		t.Fatalf("Scope filter mismatch: err=%v got=%+v", err, byScope)
+	}
+
+	// Explicit status & status=all
+	byStatus, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a", Status: "candidate"})
+	if err != nil || len(byStatus) != 1 || byStatus[0].LearningID != lCandidate.LearningID {
+		t.Fatalf("Status=candidate mismatch: err=%v got=%+v", err, byStatus)
+	}
+	allStatuses, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a", Status: "all"})
+	if err != nil || len(allStatuses) != 4 {
+		t.Fatalf("Status=all expected 4 items for repo-a, got %d (err=%v)", len(allStatuses), err)
+	}
+
+	// Invalid filter values must return errors
+	if _, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a", Kind: "bogus"}); err == nil {
+		t.Fatal("expected error for invalid Kind")
+	}
+	if _, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a", Scope: "global"}); err == nil {
+		t.Fatal("expected error for invalid Scope")
+	}
+	if _, err := st.ListLearnings(ctx, ListFilter{RepoID: "repo-a", Status: "unknown"}); err == nil {
+		t.Fatal("expected error for invalid Status")
+	}
+
+	// Cross-repo isolation for SetPinned and DeleteLearningForRepo
+	if err := st.SetPinned(ctx, lRepoB.LearningID, "repo-a", false); err == nil {
+		t.Fatal("expected SetPinned from repo-a on repo-b learning to fail")
+	}
+	bCheck, _ := st.GetLearning(ctx, lRepoB.LearningID)
+	if !bCheck.Pinned {
+		t.Fatal("repo-b learning pinned flag was mutated by repo-a")
+	}
+	if err := st.DeleteLearningForRepo(ctx, lRepoB.LearningID, "repo-a"); err == nil {
+		t.Fatal("expected DeleteLearningForRepo from repo-a on repo-b learning to fail")
+	}
+	bCheck2, _ := st.GetLearning(ctx, lRepoB.LearningID)
+	if bCheck2.Status != "verified" {
+		t.Fatalf("repo-b learning status mutated by repo-a: %s", bCheck2.Status)
+	}
+
+	// Same-repo and profile-scoped mutations succeed
+	if err := st.SetPinned(ctx, lProfile.LearningID, "repo-a", true); err != nil {
+		t.Fatalf("SetPinned on profile-scoped learning failed: %v", err)
+	}
+	pCheck, _ := st.GetLearning(ctx, lProfile.LearningID)
+	if !pCheck.Pinned {
+		t.Fatal("expected profile-scoped learning to be pinned")
+	}
+	if err := st.DeleteLearningForRepo(ctx, lRepoAHigh.LearningID, "repo-a"); err != nil {
+		t.Fatalf("DeleteLearningForRepo on repo-a learning failed: %v", err)
+	}
+	aCheck, _ := st.GetLearning(ctx, lRepoAHigh.LearningID)
+	if aCheck.Status != "rejected" {
+		t.Fatalf("expected repo-a learning status=rejected, got %s", aCheck.Status)
+	}
+}
+
+func TestStore_TopLearningsNoStackDuplicateAndFTS5NullStrip(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("BBSTACK_HOME", tmp)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureLayout()
+	g := config.GlobalConfig{Version: 1, UnmatchedPolicy: "quarantine", Profiles: []string{"personal"}}
+	_ = config.SaveGlobal(paths, g)
+	_ = config.SaveProfile(paths, config.DefaultProfileConfig("personal"))
+
+	res, _ := profile.NewResolver(paths, g)
+	h, _ := res.Resolve("personal", repo.Identity{RepoID: "repo-stack", RootPath: tmp})
+	st, err := Open(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// stack-scoped learning stored with repo_id=repo-stack must appear only ONCE
+	saved, err := st.SaveLearning(ctx, Learning{
+		Scope: "stack", RepoID: "repo-stack", Kind: "rule",
+		Title: "Go stack rule", Content: "Use errgroup",
+		Status: "verified", Pinned: true, Score: 85, Confidence: 0.9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	top, err := st.TopLearningsForContext(ctx, "repo-stack", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, m := range top {
+		if m.LearningID == saved.LearningID {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected stack-scoped learning exactly once in TopLearningsForContext, got %d: %+v", count, top)
+	}
+
+	// Null byte in FTS5 query must not trigger syntax error
+	if _, err := st.SearchFTS5(ctx, "errgroup\x00evil", "", "repo-stack", 5); err != nil {
+		t.Fatalf("SearchFTS5 with null byte failed: %v", err)
+	}
+}

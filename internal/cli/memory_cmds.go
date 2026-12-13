@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/b92c/bbstack/internal/config"
+	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/embeddings"
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/repo"
@@ -29,31 +28,52 @@ func RegisterPhase2Commands(root *cobra.Command) {
 	)
 }
 
-func resolveStoreForCLI(ctx context.Context, repoPath, explicitProfile string) (*profile.Handle, repo.Identity, *storage.Store, error) {
+func resolveHandleForCLI(ctx context.Context, repoPath, explicitProfile string) (*profile.Handle, repo.Identity, error) {
+	return resolveHandleInternalForCLI(ctx, repoPath, explicitProfile, false)
+}
+
+func resolveAutoHandleForCLI(ctx context.Context, repoPath string) (*profile.Handle, repo.Identity, error) {
+	return resolveHandleInternalForCLI(ctx, repoPath, "", true)
+}
+
+func resolveHandleInternalForCLI(ctx context.Context, repoPath, explicitProfile string, autoOnly bool) (*profile.Handle, repo.Identity, error) {
 	if repoPath == "" || repoPath == "." {
 		wd, err := os.Getwd()
 		if err != nil {
-			return nil, repo.Identity{}, nil, err
+			return nil, repo.Identity{}, err
 		}
 		repoPath = wd
 	}
 	paths, err := config.ResolvePaths()
 	if err != nil {
-		return nil, repo.Identity{}, nil, err
+		return nil, repo.Identity{}, err
 	}
 	global, err := config.LoadGlobal(paths)
 	if err != nil {
-		return nil, repo.Identity{}, nil, err
+		return nil, repo.Identity{}, err
 	}
 	res, err := profile.NewResolver(paths, global)
 	if err != nil {
-		return nil, repo.Identity{}, nil, err
+		return nil, repo.Identity{}, err
 	}
 	id, err := repo.ResolveIdentity(ctx, repoPath)
 	if err != nil {
-		return nil, repo.Identity{}, nil, err
+		return nil, repo.Identity{}, err
 	}
-	h, err := res.Resolve(explicitProfile, id)
+	var h *profile.Handle
+	if autoOnly {
+		h, err = res.ResolveAuto(id)
+	} else {
+		h, err = res.Resolve(explicitProfile, id)
+	}
+	if err != nil {
+		return nil, repo.Identity{}, err
+	}
+	return h, id, nil
+}
+
+func resolveStoreForCLI(ctx context.Context, repoPath, explicitProfile string) (*profile.Handle, repo.Identity, *storage.Store, error) {
+	h, id, err := resolveHandleForCLI(ctx, repoPath, explicitProfile)
 	if err != nil {
 		return nil, repo.Identity{}, nil, err
 	}
@@ -79,9 +99,9 @@ func newRememberCmd() *cobra.Command {
 			defer func() { _ = st.Close() }()
 
 			text := args[0]
-			title := text
-			if len(title) > 96 {
-				title = title[:93] + "..."
+			title := dlp.SanitizeTerminalLine(text)
+			if runes := []rune(title); len(runes) > 96 {
+				title = string(runes[:93]) + "..."
 			}
 			repoID := id.RepoID
 			if scope == "profile" {
@@ -122,15 +142,15 @@ func newForgetCmd() *cobra.Command {
 		Short: "Reject and remove a learning from active search indices",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, _, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
+			_, id, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = st.Close() }()
-			if err := st.DeleteLearningFromSearch(cmd.Context(), args[0]); err != nil {
+			if err := st.DeleteLearningForRepo(cmd.Context(), args[0], id.RepoID); err != nil {
 				return err
 			}
-			fmt.Printf("Forgotten %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Forgotten %s\n", dlp.SanitizeTerminalLine(args[0]))
 			return nil
 		},
 	}
@@ -163,7 +183,9 @@ func newMemoryCmd() *cobra.Command {
 				return err
 			}
 			for _, r := range recs {
-				fmt.Printf("[%s] (%.0f | %s | %s) %s\n", r.LearningID, r.Score, r.Kind, r.Scope, r.Title)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%s] (%.0f | %s | %s) %s\n",
+					dlp.SanitizeTerminalLine(r.LearningID), r.Score, dlp.SanitizeTerminalLine(r.Kind),
+					dlp.SanitizeTerminalLine(r.Scope), dlp.SanitizeTerminalLine(r.Title))
 			}
 			return nil
 		},
@@ -176,7 +198,7 @@ func newMemoryCmd() *cobra.Command {
 		Short: "Inspect a learning record in JSON",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, _, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
+			_, id, st, err := resolveStoreForCLI(cmd.Context(), repoPath, explicitProfile)
 			if err != nil {
 				return err
 			}
@@ -185,15 +207,94 @@ func newMemoryCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if l.Scope == "repo" && l.RepoID != id.RepoID {
+				return fmt.Errorf("learning %q belongs to a different repository", args[0])
+			}
 			b, _ := json.MarshalIndent(l, "", "  ")
-			fmt.Println(string(b))
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(b))
 			return nil
 		},
 	}
 	inspectCmd.Flags().StringVar(&repoPath, "repo", ".", "Repository path")
 	inspectCmd.Flags().StringVar(&explicitProfile, "profile", "", "Explicit profile")
 
-	cmd.AddCommand(searchCmd, inspectCmd)
+	var listRepoPath, listProfile, kind, scope, status string
+	var pinnedOnly, asJSON bool
+	var limit int
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List persisted memories for the active profile and repository",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if limit < 1 || limit > 500 {
+				return fmt.Errorf("invalid --limit %d (must be between 1 and 500)", limit)
+			}
+			h, id, err := resolveHandleForCLI(cmd.Context(), listRepoPath, listProfile)
+			if err != nil {
+				return err
+			}
+			if h.IsQuarantined() {
+				return fmt.Errorf("cannot list memories for quarantined profile %q (%s)", h.Name(), h.Reason())
+			}
+			out := cmd.OutOrStdout()
+			linfo, statErr := os.Lstat(h.DBPath())
+			if statErr != nil {
+				if os.IsNotExist(statErr) {
+					if asJSON {
+						_, _ = fmt.Fprintln(out, "[]")
+					}
+					return nil
+				}
+				return statErr
+			}
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("database path %q must not be a symlink", h.DBPath())
+			}
+			st, err := storage.Open(h)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = st.Close() }()
+
+			items, err := st.ListLearnings(cmd.Context(), storage.ListFilter{
+				RepoID:     id.RepoID,
+				Kind:       kind,
+				Scope:      scope,
+				PinnedOnly: pinnedOnly,
+				Status:     status,
+				Limit:      limit,
+			})
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				if items == nil {
+					items = []storage.Learning{}
+				}
+				b, err := json.MarshalIndent(items, "", "  ")
+				if err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintln(out, string(b))
+				return nil
+			}
+			for _, l := range items {
+				_, _ = fmt.Fprintf(out, "[%s] (%.0f | %s | %s) %s\n",
+					dlp.SanitizeTerminalLine(l.LearningID), l.Score, dlp.SanitizeTerminalLine(l.Kind),
+					dlp.SanitizeTerminalLine(l.Scope), dlp.SanitizeTerminalLine(l.Title))
+			}
+			return nil
+		},
+	}
+	listCmd.Flags().StringVar(&listRepoPath, "repo", ".", "Repository path")
+	listCmd.Flags().StringVar(&listProfile, "profile", "", "Explicit profile")
+	listCmd.Flags().StringVar(&kind, "kind", "", "Filter by kind: rule | decision | anti_pattern | pitfall | preference")
+	listCmd.Flags().StringVar(&scope, "scope", "", "Filter by scope: repo | profile | stack")
+	listCmd.Flags().BoolVar(&pinnedOnly, "pinned", false, "Only show pinned memories")
+	listCmd.Flags().StringVar(&status, "status", "", "Filter by status (default active/verified/promotion_pending, or 'all')")
+	listCmd.Flags().IntVar(&limit, "limit", 50, "Maximum memories to return (1-500)")
+	listCmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+
+	cmd.AddCommand(searchCmd, inspectCmd, listCmd)
 	return cmd
 }
 
@@ -319,7 +420,7 @@ func newAuditCmd() *cobra.Command {
 
 			printed := false
 			for _, logPath := range targets {
-				lines, err := readBoundedTailLines(logPath, 50, 1<<20)
+				lines, err := dlp.ReadBoundedTailLines(logPath, 50, 1<<20)
 				if err != nil {
 					if os.IsNotExist(err) {
 						continue
@@ -327,8 +428,9 @@ func newAuditCmd() *cobra.Command {
 					return err
 				}
 				for _, l := range lines {
-					if l != "" {
-						fmt.Println(l)
+					cleanLine := dlp.SanitizeTerminalLine(l)
+					if cleanLine != "" {
+						_, _ = fmt.Fprintln(cmd.OutOrStdout(), cleanLine)
 						printed = true
 					}
 				}
@@ -341,24 +443,4 @@ func newAuditCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&profileFilter, "profile", "", "Optional profile name to filter audit logs")
 	return cmd
-}
-
-func readBoundedTailLines(path string, maxLines int, maxBytes int64) ([]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	if info, err := f.Stat(); err == nil && info.Size() > maxBytes {
-		_, _ = f.Seek(info.Size()-maxBytes, io.SeekStart)
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) > maxLines {
-		lines = lines[len(lines)-maxLines:]
-	}
-	return lines, nil
 }

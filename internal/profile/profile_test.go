@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,5 +104,74 @@ func TestResolver_RemoteAndQuarantineAndAmbiguity(t *testing.T) {
 	}
 	if !strings.HasPrefix(ov, h.OverridesDir()) {
 		t.Fatalf("override path escaped dir: %s", ov)
+	}
+}
+
+func TestResolver_StrictProfileBlocksBBSTACKProfileBypassAndSymlinkOverrides(t *testing.T) {
+	workDir := filepath.Join(t.TempDir(), "acme")
+	_ = os.MkdirAll(workDir, 0o755)
+	res := setupTestResolver(t, []string{workDir + "/**"}, nil)
+
+	untrustedDir := t.TempDir()
+	t.Setenv("BBSTACK_PROFILE", "work")
+
+	// Strict profile with match.paths must quarantine unmatched repos even when BBSTACK_PROFILE=work
+	h, err := res.Resolve("", repo.Identity{
+		RepoID:          "9999",
+		CanonicalRemote: "github.com/acme-corp/spoofed",
+		RootPath:        untrustedDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.IsQuarantined() {
+		t.Fatalf("expected strict profile to quarantine unmatched repo despite BBSTACK_PROFILE=work, got %q", h.Name())
+	}
+
+	// Explicit --profile work on matching repo succeeds
+	matchedH, err := res.Resolve("work", repo.Identity{
+		RepoID:          "1111",
+		CanonicalRemote: "github.com/acme-corp/billing",
+		RootPath:        filepath.Join(workDir, "billing"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if matchedH.IsQuarantined() || matchedH.Name() != "work" {
+		t.Fatalf("expected matching repo under strict work profile, got %q (quarantined=%v)", matchedH.Name(), matchedH.IsQuarantined())
+	}
+
+	// Symlinked overrides/ directory escaping profile config dir must be rejected
+	outside := t.TempDir()
+	ovDir := matchedH.Paths().ProfileOverridesDir("work")
+	_ = os.RemoveAll(ovDir)
+	if err := os.Symlink(outside, ovDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := matchedH.OverrideFileForRepo(repo.Identity{RepoID: "1111", DisplayName: "billing"}); err == nil {
+		t.Fatal("expected symlinked overrides dir to be rejected")
+	}
+}
+
+func TestBuildEditorCommand_TokenizesFlagsAndValidatesPaths(t *testing.T) {
+	ovPath := filepath.Join(t.TempDir(), "override.md")
+	cmd, err := BuildEditorCommand(context.Background(), "code --wait", ovPath)
+	if err != nil {
+		t.Fatalf("expected 'code --wait' to succeed, got %v", err)
+	}
+	if len(cmd.Args) != 4 || filepath.Base(cmd.Args[0]) != "code" || cmd.Args[1] != "--wait" || cmd.Args[2] != "--" || cmd.Args[3] != ovPath {
+		t.Fatalf("unexpected cmd.Args for 'code --wait': %v", cmd.Args)
+	}
+
+	quoted, err := BuildEditorCommand(context.Background(), `"/Applications/VS Code.app/Contents/MacOS/Electron" --wait --new-window`, ovPath)
+	if err != nil {
+		t.Fatalf("expected quoted editor path with flags to succeed, got %v", err)
+	}
+	if len(quoted.Args) != 5 || quoted.Args[0] != "/Applications/VS Code.app/Contents/MacOS/Electron" || quoted.Args[1] != "--wait" || quoted.Args[2] != "--new-window" {
+		t.Fatalf("unexpected quoted cmd.Args: %v", quoted.Args)
+	}
+
+	if _, err := BuildEditorCommand(context.Background(), `"unterminated`, ovPath); err == nil {
+		t.Fatal("expected unterminated quote to fail")
 	}
 }

@@ -57,6 +57,11 @@ func (r *Resolver) resolveInternal(explicitProfile string, id repo.Identity) (*H
 		if !ok {
 			return nil, fmt.Errorf("unknown profile %q", explicitProfile)
 		}
+		if cfg.Isolation == "strict" && (len(cfg.Match.Paths) > 0 || len(cfg.Match.GitRemotes) > 0) {
+			if !matchesStrictProfile(cfg, id) {
+				return r.quarantineHandle(fmt.Sprintf("explicit profile %q rejected: repo %q outside strict isolation boundary", explicitProfile, id.DisplayName)), nil
+			}
+		}
 		return &Handle{name: explicitProfile, cfg: cfg, paths: r.paths, reason: "explicit"}, nil
 	}
 
@@ -178,6 +183,21 @@ func evalExistingPrefix(p string) string {
 			return filepath.Join(parts...)
 		}
 	}
+}
+
+func matchesStrictProfile(cfg config.ProfileConfig, id repo.Identity) bool {
+	realRoot := resolveRealPath(id.RootPath)
+	if len(cfg.Match.Paths) > 0 {
+		return matchesAnyPath(cfg.Match.Paths, realRoot)
+	}
+	if len(cfg.Match.GitRemotes) > 0 && id.CanonicalRemote != "" {
+		for _, pat := range cfg.Match.GitRemotes {
+			if matchPattern(strings.ToLower(pat), strings.ToLower(id.CanonicalRemote)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func matchPattern(pattern, value string) bool {
