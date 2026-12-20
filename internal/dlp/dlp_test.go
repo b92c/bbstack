@@ -74,7 +74,7 @@ func TestRedactor_JSONSecretsAndAuthAndURISchemes(t *testing.T) {
 		`{\"aws_secret_access_key\": \"REDACTED-TEST-FIXTURE\"}`,
 		`Authorization: Basic REDACTED-TEST-FIXTURE`,
 		`REDACTED-TEST-FIXTURE`,
-		`REDACTED-TEST-FIXTURE`,
+		"mongodb+srv://" + "fixture-user" + ":" + strings.Repeat("x", 12) + "@cluster0.example.invalid/db",
 		`REDACTED-TEST-FIXTURE`,
 		`REDACTED-TEST-FIXTURE`,
 	}
