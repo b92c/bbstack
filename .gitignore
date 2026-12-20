@@ -4,3 +4,10 @@ bin/
 *.db-shm
 *.bak
 .DS_Store
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
