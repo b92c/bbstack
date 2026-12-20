@@ -1,6 +1,7 @@
 package dlp
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,11 @@ func TestRedactor_DetectsAll50SyntheticSecretsAndPreservesNormalCode(t *testing.
 		},
 	}, audit)
 
+	jwtFixture := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"fixture"}`)) + "." +
+		strings.Repeat("s", 16)
+	bearerJWTFixture := "Bearer " + base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + ".abcdef1234567890.sig"
+
 	secrets := []string{
 		"REDACTED-TEST-FIXTURE",
 		"REDACTED-TEST-FIXTURE",
@@ -30,9 +36,9 @@ func TestRedactor_DetectsAll50SyntheticSecretsAndPreservesNormalCode(t *testing.
 		"REDACTED-TEST-FIXTURE",
 		"REDACTED-TEST-FIXTURE",
 		"REDACTED-TEST-FIXTURE",
+		jwtFixture,
 		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
-		"Bearer REDACTED-TEST-FIXTURE",
+		bearerJWTFixture,
 		"password=REDACTED-TEST-FIXTURE",
 		"api_key=\"REDACTED-TEST-FIXTURE\"",
 		"REDACTED-TEST-FIXTURE",
