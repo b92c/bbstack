@@ -1,7 +1,9 @@
 package dlp
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +12,24 @@ import (
 
 	"github.com/b92c/bbstack/internal/config"
 )
+
+func fixtureHex(label string, n int) string {
+	sum := sha256.Sum256([]byte("bbstack-test-" + label))
+	h := hex.EncodeToString(sum[:])
+	for len(h) < n {
+		h += h
+	}
+	return h[:n]
+}
+
+func fixtureB64(label string, n int) string {
+	sum := sha256.Sum256([]byte("bbstack-test-" + label))
+	b := base64.StdEncoding.EncodeToString(sum[:])
+	for len(b) < n {
+		b += b
+	}
+	return b[:n]
+}
 
 func TestRedactor_DetectsAll50SyntheticSecretsAndPreservesNormalCode(t *testing.T) {
 	audit := filepath.Join(t.TempDir(), "audit.log")
@@ -26,27 +46,31 @@ func TestRedactor_DetectsAll50SyntheticSecretsAndPreservesNormalCode(t *testing.
 		strings.Repeat("s", 16)
 	bearerJWTFixture := "Bearer " + base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + ".abcdef1234567890.sig"
 
+	apiKeyFixture := fixtureHex("api-key", 24)
+	passFixture := fixtureHex("pass", 16) + "!"
+	pemFixture := "-----BEGIN " + "RSA PRIVATE KEY-----\n" + strings.Repeat("A", 64) + "\n-----END " + "RSA PRIVATE KEY-----"
+
 	secrets := []string{
-		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
-		"REDACTED-TEST-FIXTURE",
+		"AKIA" + strings.ToUpper(fixtureHex("aws1", 16)),
+		"ASIA" + strings.ToUpper(fixtureHex("aws2", 16)),
+		"ghp_" + fixtureHex("ghp", 36),
+		"github_pat_" + fixtureHex("ghpat", 36),
+		"sk-proj-" + fixtureHex("openai", 32),
+		"sk-ant-api03-" + fixtureHex("anthropic", 32),
+		"AIza" + fixtureHex("gcp", 35),
+		"xoxb-" + "123456789012-1234567890123-" + fixtureHex("slack", 16),
+		"sk_live_" + fixtureHex("stripe", 24),
 		jwtFixture,
-		"REDACTED-TEST-FIXTURE",
+		"postgres://" + "fixture-user" + ":" + passFixture + "@db.example.invalid:5432/payments",
 		bearerJWTFixture,
-		"password=REDACTED-TEST-FIXTURE",
-		"api_key=\"REDACTED-TEST-FIXTURE\"",
-		"REDACTED-TEST-FIXTURE",
-		"-----BEGIN RSA PRIVATE KEY-----\nREDACTED-TEST-FIXTURE\n-----END RSA PRIVATE KEY-----",
+		"password=" + passFixture,
+		"api_key=\"" + apiKeyFixture + "\"",
+		"acme_live_" + fixtureHex("acme", 24),
+		pemFixture,
 	}
 	// Expand to 50+ cases via realistic contexts
 	for i := 0; i < 40; i++ {
-		secrets = append(secrets, fmt.Sprintf("Authorization: Bearer tok_%02d_XyZ9876543210abcdefGHIJ", i))
+		secrets = append(secrets, fmt.Sprintf("Authorization: Bearer tok_%02d_%s", i, fixtureHex(fmt.Sprintf("tok-%d", i), 20)))
 	}
 
 	for i, s := range secrets {
@@ -74,15 +98,20 @@ func TestRedactor_JSONSecretsAndAuthAndURISchemes(t *testing.T) {
 	audit := filepath.Join(t.TempDir(), "audit.log")
 	r := NewRedactor("work", config.DLPConfig{Enabled: true, Mode: "block_on_match"}, audit)
 
+	apiKeyFixture := fixtureHex("api-key-json", 24)
+	passFixture := fixtureHex("pass-json", 16) + "!"
+	awsSecretFixture := fixtureB64("aws-secret-json", 40)
+	basicFixture := base64.StdEncoding.EncodeToString([]byte("fixture-user:" + strings.Repeat("x", 8)))
+
 	cases := []string{
-		`{"api_key":"REDACTED-TEST-FIXTURE"}`,
-		`{"password": "REDACTED-TEST-FIXTURE"}`,
-		`{\"aws_secret_access_key\": \"REDACTED-TEST-FIXTURE\"}`,
-		`Authorization: Basic REDACTED-TEST-FIXTURE`,
-		`REDACTED-TEST-FIXTURE`,
+		fmt.Sprintf(`{"api_key":%q}`, apiKeyFixture),
+		fmt.Sprintf(`{"password": %q}`, passFixture),
+		fmt.Sprintf(`{\"aws_secret_access_key\": %q}`, awsSecretFixture),
+		"Authorization: Basic " + basicFixture,
+		"https://" + "fixture-user" + ":" + passFixture + "@registry.example.invalid/repo",
 		"mongodb+srv://" + "fixture-user" + ":" + strings.Repeat("x", 12) + "@cluster0.example.invalid/db",
-		`REDACTED-TEST-FIXTURE`,
-		`REDACTED-TEST-FIXTURE`,
+		"rediss://" + "default" + ":" + strings.Repeat("x", 12) + "@cache.example.invalid:6379",
+		"amqps://" + "svc" + ":" + strings.Repeat("x", 12) + "@mq.example.invalid:5671",
 	}
 	for _, tc := range cases {
 		res := r.Sanitize(tc)
