@@ -16,8 +16,9 @@ import (
 
 func newSetupCmd() *cobra.Command {
 	var binPath string
+	var profileName string
 	cmd := &cobra.Command{
-		Use:   "setup [claude|gemini|opencode|all]",
+		Use:   "setup [claude|gemini|opencode|antigravity|all]",
 		Short: "Configure MCP server and lifecycle hooks for Tier-1 AI agents",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -47,18 +48,20 @@ func newSetupCmd() *cobra.Command {
 			var targets []adapters.AgentName
 			switch strings.ToLower(args[0]) {
 			case "all":
-				targets = []adapters.AgentName{adapters.AgentClaude, adapters.AgentGemini, adapters.AgentOpenCode}
+				targets = []adapters.AgentName{adapters.AgentClaude, adapters.AgentGemini, adapters.AgentOpenCode, adapters.AgentAntigravity}
 			case "claude":
 				targets = []adapters.AgentName{adapters.AgentClaude}
 			case "gemini":
 				targets = []adapters.AgentName{adapters.AgentGemini}
 			case "opencode":
 				targets = []adapters.AgentName{adapters.AgentOpenCode}
+			case "antigravity":
+				targets = []adapters.AgentName{adapters.AgentAntigravity}
 			default:
-				return fmt.Errorf("unknown agent %q (expected claude, gemini, opencode, or all)", args[0])
+				return fmt.Errorf("unknown agent %q (expected claude, gemini, opencode, antigravity, or all)", args[0])
 			}
 			for _, ag := range targets {
-				files, err := adapters.SetupAgent(ag, binPath)
+				files, err := adapters.SetupAgentWithOptions(ag, binPath, adapters.SetupOptions{Profile: profileName})
 				if err != nil {
 					return fmt.Errorf("setup %s: %w", ag, err)
 				}
@@ -68,6 +71,7 @@ func newSetupCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&binPath, "bin", "", "Path to bbstack binary (defaults to current executable)")
+	cmd.Flags().StringVar(&profileName, "profile", "", "Optional profile to pin in the configured MCP server args (e.g. personal)")
 	return cmd
 }
 

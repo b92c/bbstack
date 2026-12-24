@@ -28,6 +28,16 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 		cwd = strField(parsed, "directory")
 	}
 	if cwd == "" {
+		if ws, ok := parsed["workspacePaths"].([]any); ok {
+			for _, item := range ws {
+				if p, ok := item.(string); ok && p != "" {
+					cwd = p
+					break
+				}
+			}
+		}
+	}
+	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
 
@@ -59,6 +69,9 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 	defer func() { _ = st.Close() }()
 
 	sessID := strField(parsed, "session_id")
+	if sessID == "" {
+		sessID = strField(parsed, "conversationId")
+	}
 	if sessID == "" {
 		sessID = fmt.Sprintf("%s-%s-%d", agent, id.RepoID, time.Now().Unix()/3600)
 	}
@@ -93,14 +106,25 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 
 	case "post-tool":
 		toolName := strField(parsed, "tool_name")
-		if toolName == "" || toolName == "Read" || toolName == "Glob" || toolName == "Grep" {
+		toolInput := parsed["tool_input"]
+		if toolName == "" {
+			if tc, ok := parsed["toolCall"].(map[string]any); ok {
+				toolName = strField(tc, "name")
+				toolInput = tc["args"]
+			}
+		}
+		switch toolName {
+		case "", "Read", "Glob", "Grep", "read_file", "list_resources", "read_resource", "update_focus", "update_steps":
 			return nil // Filter read-only noise
 		}
-		fullSummary := fmt.Sprintf("[%s] %s", toolName, marshalFullJSON(parsed["tool_input"]))
+		fullSummary := fmt.Sprintf("[%s] %s", toolName, marshalFullJSON(toolInput))
 		if resp, ok := parsed["tool_response"].(map[string]any); ok {
 			if code, hasCode := resp["exit_code"]; hasCode {
 				fullSummary = fmt.Sprintf("%s (exit=%v)", fullSummary, code)
 			}
+		}
+		if errText := strField(parsed, "error"); errText != "" {
+			fullSummary = fmt.Sprintf("%s (error=%s)", fullSummary, errText)
 		}
 		// Run DLP sanitization on the FULL payload BEFORE 240-byte truncation.
 		san := st.Redactor().Sanitize(fullSummary)

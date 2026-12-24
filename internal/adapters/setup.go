@@ -4,19 +4,33 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
 type AgentName string
 
 const (
-	AgentClaude   AgentName = "claude"
-	AgentGemini   AgentName = "gemini"
-	AgentOpenCode AgentName = "opencode"
+	AgentClaude      AgentName = "claude"
+	AgentGemini      AgentName = "gemini"
+	AgentOpenCode    AgentName = "opencode"
+	AgentAntigravity AgentName = "antigravity"
 )
+
+var validProfileNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+
+// SetupOptions configures optional behavior for SetupAgentWithOptions.
+type SetupOptions struct {
+	Profile string
+}
 
 // SetupAgent idempotently registers bbstack MCP server and lifecycle hooks for a Tier-1 agent.
 func SetupAgent(agent AgentName, bbstackBin string) ([]string, error) {
+	return SetupAgentWithOptions(agent, bbstackBin, SetupOptions{})
+}
+
+// SetupAgentWithOptions idempotently registers bbstack MCP server and lifecycle hooks with options.
+func SetupAgentWithOptions(agent AgentName, bbstackBin string, opts SetupOptions) ([]string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -25,16 +39,25 @@ func SetupAgent(agent AgentName, bbstackBin string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	mcpArgs := []string{"mcp", "serve"}
+	if opts.Profile != "" {
+		if len(opts.Profile) > 64 || !validProfileNameRe.MatchString(opts.Profile) {
+			return nil, fmt.Errorf("invalid profile name %q (must match ^[a-zA-Z0-9][a-zA-Z0-9_-]*$, max 64 chars)", opts.Profile)
+		}
+		mcpArgs = append(mcpArgs, "--profile", opts.Profile)
+	}
 
 	switch agent {
 	case AgentClaude:
-		return setupClaude(home, resolvedBin)
+		return setupClaude(home, resolvedBin, mcpArgs)
 	case AgentGemini:
-		return setupGemini(home, resolvedBin)
+		return setupGemini(home, resolvedBin, mcpArgs)
 	case AgentOpenCode:
-		return setupOpenCode(home, resolvedBin)
+		return setupOpenCode(home, resolvedBin, mcpArgs)
+	case AgentAntigravity:
+		return setupAntigravity(home, resolvedBin, mcpArgs)
 	default:
-		return nil, fmt.Errorf("unsupported agent %q (supported: claude, gemini, opencode)", agent)
+		return nil, fmt.Errorf("unsupported agent %q (supported: claude, gemini, opencode, antigravity)", agent)
 	}
 }
 
@@ -60,7 +83,7 @@ func validateSetupBin(bbstackBin string) (string, error) {
 	return clean, nil
 }
 
-func setupClaude(home, bin string) ([]string, error) {
+func setupClaude(home, bin string, mcpArgs []string) ([]string, error) {
 	var modified []string
 	mcpFile := filepath.Join(home, ".claude.json")
 	if err := EditJSONFile(mcpFile, func(root map[string]any) error {
@@ -70,7 +93,7 @@ func setupClaude(home, bin string) ([]string, error) {
 		}
 		servers["bbstack"] = map[string]any{
 			"command": bin,
-			"args":    []string{"mcp", "serve"},
+			"args":    mcpArgs,
 		}
 		return nil
 	}); err != nil {
@@ -139,7 +162,7 @@ func upsertClaudeHook(hooks map[string]any, eventName, command string) error {
 	return nil
 }
 
-func setupGemini(home, bin string) ([]string, error) {
+func setupGemini(home, bin string, mcpArgs []string) ([]string, error) {
 	qBin, err := shellQuote(bin)
 	if err != nil {
 		return nil, err
@@ -152,7 +175,7 @@ func setupGemini(home, bin string) ([]string, error) {
 		}
 		servers["bbstack"] = map[string]any{
 			"command": bin,
-			"args":    []string{"mcp", "serve"},
+			"args":    mcpArgs,
 		}
 		hooks, err := EnsureMap(root, "hooks")
 		if err != nil {
@@ -236,8 +259,9 @@ func shellQuote(s string) (string, error) {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'", nil
 }
 
-func setupOpenCode(home, bin string) ([]string, error) {
+func setupOpenCode(home, bin string, mcpArgs []string) ([]string, error) {
 	cfgFile := filepath.Join(home, ".config", "opencode", "opencode.json")
+	cmd := append([]string{bin}, mcpArgs...)
 	if err := EditJSONFile(cfgFile, func(root map[string]any) error {
 		mcpMap, err := EnsureMap(root, "mcp")
 		if err != nil {
@@ -245,7 +269,7 @@ func setupOpenCode(home, bin string) ([]string, error) {
 		}
 		mcpMap["bbstack"] = map[string]any{
 			"type":    "local",
-			"command": []string{bin, "mcp", "serve"},
+			"command": cmd,
 			"enabled": true,
 		}
 		return nil
@@ -253,4 +277,61 @@ func setupOpenCode(home, bin string) ([]string, error) {
 		return nil, err
 	}
 	return []string{cfgFile}, nil
+}
+
+func setupAntigravity(home, bin string, mcpArgs []string) ([]string, error) {
+	mcpFile := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+	if err := EditJSONFile(mcpFile, func(root map[string]any) error {
+		servers, err := EnsureMap(root, "mcpServers")
+		if err != nil {
+			return err
+		}
+		servers["bbstack"] = map[string]any{
+			"command": bin,
+			"args":    mcpArgs,
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	qBin, err := shellQuote(bin)
+	if err != nil {
+		return nil, err
+	}
+	hooksFile := filepath.Join(home, ".gemini", "config", "hooks.json")
+	if err := EditJSONFile(hooksFile, func(root map[string]any) error {
+		root["bbstack"] = map[string]any{
+			"SessionStart": []any{
+				map[string]any{
+					"type":    "command",
+					"command": qBin + " hook antigravity session-start",
+					"timeout": 5,
+				},
+			},
+			"PostToolUse": []any{
+				map[string]any{
+					"matcher": "run_command|write_file|edit_file",
+					"hooks": []any{
+						map[string]any{
+							"type":    "command",
+							"command": qBin + " hook antigravity post-tool",
+							"timeout": 5,
+						},
+					},
+				},
+			},
+			"Stop": []any{
+				map[string]any{
+					"type":    "command",
+					"command": qBin + " hook antigravity stop",
+					"timeout": 5,
+				},
+			},
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return []string{mcpFile, hooksFile}, nil
 }
