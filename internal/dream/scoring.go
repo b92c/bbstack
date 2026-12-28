@@ -62,9 +62,10 @@ func ComputeConfidence(distinctSessions, distinctDays int, negativeEvidence int)
 }
 
 // EvaluateStateTransition computes the next lifecycle status of a learning.
+// Promotion staging transitions verified -> promotion_pending when a proposal row is created.
 func EvaluateStateTransition(l storage.Learning, distinctSessions, distinctDays int) string {
 	switch l.Status {
-	case "rejected", "superseded", "promoted":
+	case "rejected", "superseded", "promoted", "promotion_pending":
 		return l.Status
 	}
 	if !l.Pinned && l.Score < 20.0 {
@@ -72,9 +73,6 @@ func EvaluateStateTransition(l storage.Learning, distinctSessions, distinctDays 
 	}
 	if l.Status == "needs_revalidation" {
 		return "needs_revalidation"
-	}
-	if l.Score >= 85.0 && l.Confidence >= 0.75 && distinctSessions >= 3 && distinctDays >= 2 && l.NegativeEvidence == 0 {
-		return "promotion_pending"
 	}
 	if l.Score >= 70.0 && l.PositiveEvidence >= 1 {
 		return "verified"

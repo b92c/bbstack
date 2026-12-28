@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -350,5 +351,89 @@ func TestStore_TopLearningsNoStackDuplicateAndFTS5NullStrip(t *testing.T) {
 	// Null byte in FTS5 query must not trigger syntax error
 	if _, err := st.SearchFTS5(ctx, "errgroup\x00evil", "", "repo-stack", 5); err != nil {
 		t.Fatalf("SearchFTS5 with null byte failed: %v", err)
+	}
+}
+
+func TestStore_EvidenceStatsAndConfidenceStatusUpdate(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("BBSTACK_HOME", tmp)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureLayout()
+	g := config.GlobalConfig{Version: 1, UnmatchedPolicy: "quarantine", Profiles: []string{"personal"}}
+	_ = config.SaveGlobal(paths, g)
+	_ = config.SaveProfile(paths, config.DefaultProfileConfig("personal"))
+
+	res, _ := profile.NewResolver(paths, g)
+	h, _ := res.Resolve("personal", repo.Identity{RepoID: "repo-ev", RootPath: tmp})
+	st, err := Open(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	saved, err := st.SaveLearning(ctx, Learning{
+		Scope: "repo", RepoID: "repo-ev", Kind: "rule",
+		Title: "Evidence joined rule", Content: "Verify multi-day session join",
+		Status: "active", Score: 55, Confidence: 0.5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 3 historical sessions across 2 distinct days (2026-01-01 and 2026-01-04)
+	if err := st.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		for _, s := range []struct {
+			id, started string
+		}{
+			{"hist-s1", "2026-01-01T09:00:00Z"},
+			{"hist-s2", "2026-01-01T17:00:00Z"},
+			{"hist-s3", "2026-01-04T11:00:00Z"},
+			{"hist-s4-zero", "2026-01-09T11:00:00Z"},
+		} {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO sessions(session_id, repo_id, agent_client, started_at, content_hash) VALUES(?, 'repo-ev', 'claude', ?, ?)`,
+				s.id, s.started, s.id,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// AddEvidence stamps created_at = time.Now(), so LEFT JOIN sessions must recover historical started_at dates
+	for _, sid := range []string{"hist-s1", "hist-s2", "hist-s3"} {
+		if err := st.AddEvidence(ctx, saved.LearningID, sid, "", "git_retained", 8.0, "retained"); err != nil {
+			t.Fatalf("AddEvidence(%s): %v", sid, err)
+		}
+	}
+	// Weight=0 (e.g., dream_extracted) must NOT inflate positive distinct session/day counts
+	if err := st.AddEvidence(ctx, saved.LearningID, "hist-s4-zero", "", "dream_extracted", 0.0, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	// Negative evidence must be counted in NegativeEvidence only
+	if err := st.AddEvidence(ctx, saved.LearningID, "hist-s3", "", "agent_contradicted", -5.0, "minor"); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := st.GetLearningEvidenceStats(ctx, saved.LearningID)
+	if err != nil {
+		t.Fatalf("GetLearningEvidenceStats: %v", err)
+	}
+	if stats.DistinctSessions != 3 || stats.DistinctDays != 2 || stats.PositiveEvidence != 3 || stats.NegativeEvidence != 1 {
+		t.Fatalf("unexpected evidence stats: %+v (want sessions=3, days=2, pos=3, neg=1)", stats)
+	}
+
+	if err := st.UpdateLearningConfidenceAndStatus(ctx, saved.LearningID, 0.92, "verified"); err != nil {
+		t.Fatalf("UpdateLearningConfidenceAndStatus: %v", err)
+	}
+	updated, err := st.GetLearning(ctx, saved.LearningID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Confidence != 0.92 || updated.Status != "verified" {
+		t.Fatalf("expected confidence=0.92 status=verified, got conf=%.2f status=%s", updated.Confidence, updated.Status)
 	}
 }

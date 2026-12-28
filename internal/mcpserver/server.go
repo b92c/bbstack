@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/b92c/bbstack/internal/compiler"
 	"github.com/b92c/bbstack/internal/config"
@@ -23,6 +28,11 @@ type MemoryBackend interface {
 	RecordEvent(ctx context.Context, h *profile.Handle, id repo.Identity, evType, summary string, files []string, outcome string) (RecordEventResult, error)
 	FeedbackMemory(ctx context.Context, h *profile.Handle, repoID, learningID, verdict, reason string) error
 	GetMemoryDetails(ctx context.Context, h *profile.Handle, repoID, learningID string) (string, error)
+}
+
+// MemoryWarmer is an optional interface implemented by memory backends that support async store warmup.
+type MemoryWarmer interface {
+	StartWarmProfile(h *profile.Handle, timeout time.Duration)
 }
 
 type MemoryRecord struct {
@@ -56,6 +66,7 @@ type Server struct {
 	opts             Options
 	lockedQuarantine bool
 	mcp              *mcp.Server
+	latencyMu        sync.Mutex
 }
 
 func New(opts Options) *Server {
@@ -66,6 +77,7 @@ func New(opts Options) *Server {
 	// Pin session profile at startup if not explicitly locked via --profile (prevents cross-profile repo_path pivot).
 	// Default to lockedQuarantine on startup error or when ResolveAuto returns quarantined.
 	lockedQuarantine := false
+	var warmHandle *profile.Handle
 	if opts.LockedProfile == "" && opts.Resolver != nil {
 		lockedQuarantine = true
 		if wd, err := os.Getwd(); err == nil {
@@ -73,6 +85,7 @@ func New(opts Options) *Server {
 				if h, err := opts.Resolver.ResolveAuto(id); err == nil && !h.IsQuarantined() {
 					opts.LockedProfile = h.Name()
 					lockedQuarantine = false
+					warmHandle = h
 				}
 			}
 		}
@@ -89,6 +102,17 @@ func New(opts Options) *Server {
 	s.registerMemoryTools()
 	s.registerResources()
 	s.registerPrompts()
+
+	if warmer, ok := opts.Memory.(MemoryWarmer); ok && !lockedQuarantine && opts.LockedProfile != "" && opts.Resolver != nil {
+		if warmHandle == nil {
+			if h, err := opts.Resolver.ResolveLockedProfile(opts.LockedProfile); err == nil && !h.IsQuarantined() {
+				warmHandle = h
+			}
+		}
+		if warmHandle != nil {
+			warmer.StartWarmProfile(warmHandle, 5*time.Second)
+		}
+	}
 	return s
 }
 
@@ -190,17 +214,35 @@ func (s *Server) registerContextTools() {
 		Name:        "bbstack_get_context",
 		Description: "Resolve profile, detect stack, and compile token-budgeted L0/L1 context (override, memories, and suggested skills) for a repository.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in GetContextInput) (*mcp.CallToolResult, compiler.CompileResult, error) {
+		start := time.Now()
+		prof := s.initialTelemetryProfile()
+		defer func() { s.recordMCPLatency("bbstack_get_context", prof, time.Since(start)) }()
+
 		id, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
 		if err != nil {
 			return nil, compiler.CompileResult{}, err
 		}
-		fp := repo.DetectStack(ctx, id, in.RepoPath, s.opts.Paths.IndexCacheDir(), h.IsQuarantined())
-		cat := s.loadCatalogForHandle(h)
+		prof = h.Name()
 
-		var mems []compiler.MemorySnippet
-		if s.opts.Memory != nil && !h.IsQuarantined() {
-			mems, _ = s.opts.Memory.TopMemoriesForContext(ctx, h, id, in.TaskHint, 8)
-		}
+		var (
+			fp   repo.StackFingerprint
+			cat  map[string]skills.Skill
+			mems []compiler.MemorySnippet
+			wg   sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			cat = s.loadCatalogForHandle(h)
+		}()
+		go func() {
+			defer wg.Done()
+			if s.opts.Memory != nil && !h.IsQuarantined() {
+				mems, _ = s.opts.Memory.TopMemoriesForContext(ctx, h, id, in.TaskHint, 8)
+			}
+		}()
+		fp = repo.DetectStack(ctx, id, in.RepoPath, s.opts.Paths.IndexCacheDir(), h.IsQuarantined())
+		wg.Wait()
 
 		res := compiler.Compile(compiler.CompileRequest{
 			Handle:            h,
@@ -219,10 +261,15 @@ func (s *Server) registerContextTools() {
 		Name:        "bbstack_load_skill",
 		Description: "Load full L2 skill instructions (or L1/L3 references) for requested skill IDs, resolving dependencies and checking conflicts.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in LoadSkillInput) (*mcp.CallToolResult, LoadSkillOutput, error) {
+		start := time.Now()
+		prof := s.initialTelemetryProfile()
+		defer func() { s.recordMCPLatency("bbstack_load_skill", prof, time.Since(start)) }()
+
 		_, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
 		if err != nil {
 			return nil, LoadSkillOutput{}, err
 		}
+		prof = h.Name()
 		cat := s.loadCatalogForHandle(h)
 		ordered, missing, warnings := skills.Compose(cat, in.SkillIDs)
 		level := strings.ToUpper(in.Level)
@@ -265,10 +312,15 @@ func (s *Server) registerContextTools() {
 		Name:        "bbstack_list_skills",
 		Description: "List available L0 skills and their match scores for the active repository/profile.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ListSkillsInput) (*mcp.CallToolResult, ListSkillsOutput, error) {
+		start := time.Now()
+		prof := s.initialTelemetryProfile()
+		defer func() { s.recordMCPLatency("bbstack_list_skills", prof, time.Since(start)) }()
+
 		id, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
 		if err != nil {
 			return nil, ListSkillsOutput{}, err
 		}
+		prof = h.Name()
 		fp := repo.DetectStack(ctx, id, in.RepoPath, s.opts.Paths.IndexCacheDir(), h.IsQuarantined())
 		cat := s.loadCatalogForHandle(h)
 		matches := skills.Route(cat, fp, "", in.Role)
@@ -308,10 +360,15 @@ func (s *Server) registerMemoryTools() {
 		Name:        "bbstack_search_memory",
 		Description: "Search persistent engineering memories (FTS5 + local semantic embeddings) strictly isolated to the resolved profile.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchMemoryInput) (*mcp.CallToolResult, SearchMemoryOutput, error) {
+		start := time.Now()
+		prof := s.initialTelemetryProfile()
+		defer func() { s.recordMCPLatency("bbstack_search_memory", prof, time.Since(start)) }()
+
 		id, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
 		if err != nil {
 			return nil, SearchMemoryOutput{}, err
 		}
+		prof = h.Name()
 		if h.IsQuarantined() {
 			return nil, SearchMemoryOutput{}, fmt.Errorf("memory search blocked: repository is quarantined (%s)", h.Reason())
 		}
@@ -336,10 +393,15 @@ func (s *Server) registerMemoryTools() {
 		Name:        "bbstack_record_event",
 		Description: "Record an engineering decision, bugfix, or anti-pattern (DLP-sanitized, repo-scoped candidate).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RecordEventInput) (*mcp.CallToolResult, RecordEventResult, error) {
+		start := time.Now()
+		prof := s.initialTelemetryProfile()
+		defer func() { s.recordMCPLatency("bbstack_record_event", prof, time.Since(start)) }()
+
 		id, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
 		if err != nil {
 			return nil, RecordEventResult{}, err
 		}
+		prof = h.Name()
 		if h.IsQuarantined() {
 			return nil, RecordEventResult{}, fmt.Errorf("record_event blocked: repository is quarantined (%s)", h.Reason())
 		}
@@ -354,10 +416,15 @@ func (s *Server) registerMemoryTools() {
 		Name:        "bbstack_feedback_memory",
 		Description: "Provide immediate feedback (helpful, outdated, wrong) on a retrieved memory.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FeedbackMemoryInput) (*mcp.CallToolResult, map[string]string, error) {
+		start := time.Now()
+		prof := s.initialTelemetryProfile()
+		defer func() { s.recordMCPLatency("bbstack_feedback_memory", prof, time.Since(start)) }()
+
 		id, h, err := s.resolveRepoAndHandle(ctx, in.RepoPath)
 		if err != nil {
 			return nil, nil, err
 		}
+		prof = h.Name()
 		if h.IsQuarantined() {
 			return nil, nil, fmt.Errorf("feedback_memory blocked: repository is quarantined (%s)", h.Reason())
 		}
@@ -497,4 +564,96 @@ func (s *Server) registerPrompts() {
 			}},
 		}, nil
 	})
+}
+
+const maxMCPLatencyLogBytes = 2 * 1024 * 1024
+
+type mcpLatencyEntry struct {
+	TS         string  `json:"ts"`
+	Kind       string  `json:"kind"`
+	Op         string  `json:"op"`
+	Agent      string  `json:"agent"`
+	Profile    string  `json:"profile"`
+	DurationMS float64 `json:"duration_ms"`
+}
+
+func (s *Server) initialTelemetryProfile() string {
+	if s.lockedQuarantine || s.opts.LockedProfile == "" {
+		return "quarantine"
+	}
+	return s.opts.LockedProfile
+}
+
+func sanitizeMCPProfile(profileName string) string {
+	base := filepath.Base(strings.TrimSpace(profileName))
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		return "quarantine"
+	}
+	for i := 0; i < len(base); i++ {
+		c := base[i]
+		isValid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+		if !isValid {
+			return "quarantine"
+		}
+	}
+	return base
+}
+
+func (s *Server) recordMCPLatency(op, profileName string, dur time.Duration) {
+	stateDir := s.opts.Paths.StateDir
+	if stateDir == "" {
+		return
+	}
+	safeProfile := sanitizeMCPProfile(profileName)
+
+	s.latencyMu.Lock()
+	defer s.latencyMu.Unlock()
+
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return
+	}
+	logPath := filepath.Join(stateDir, "latency-"+safeProfile+".jsonl")
+
+	if linfo, err := os.Lstat(logPath); err == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			return
+		}
+		if linfo.Size() >= maxMCPLatencyLogBytes {
+			bakPath := logPath + ".1"
+			if binfo, bErr := os.Lstat(bakPath); bErr == nil && binfo.Mode()&os.ModeSymlink != 0 {
+				return
+			}
+			_ = os.Rename(logPath, bakPath)
+		}
+	}
+
+	fd, err := syscall.Open(logPath, syscall.O_CREAT|syscall.O_WRONLY|syscall.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return
+	}
+	f := os.NewFile(uintptr(fd), logPath)
+	if f == nil {
+		_ = syscall.Close(fd)
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() {
+		return
+	}
+
+	ms := math.Round(float64(dur.Microseconds())/10.0) / 100.0
+	b, err := json.Marshal(mcpLatencyEntry{
+		TS:         time.Now().UTC().Format(time.RFC3339Nano),
+		Kind:       "mcp",
+		Op:         op,
+		Agent:      "",
+		Profile:    safeProfile,
+		DurationMS: ms,
+	})
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(append(b, '\n'))
 }

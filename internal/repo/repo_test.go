@@ -135,3 +135,78 @@ func TestRunGit_StripsDangerousEnvAndPreservesPorcelainColumn1(t *testing.T) {
 		t.Fatal("core.fsmonitor executed despite RunGit hardening!")
 	}
 }
+
+func TestResolveIdentity_FastGitReaderParityAndSkipGitStatus(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	mainRepo := filepath.Join(base, "app")
+	subDir := filepath.Join(mainRepo, "cmd", "api")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(dir string, args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run(mainRepo, "init", "-b", "main")
+	run(mainRepo, "config", "user.email", "test@example.com")
+	run(mainRepo, "config", "user.name", "Tester")
+	run(mainRepo, "remote", "add", "origin", "git@github.com:Acme/Fast-Repo.git")
+	_ = os.WriteFile(filepath.Join(mainRepo, "go.mod"), []byte("module example.com/fast\n"), 0o644)
+	run(mainRepo, "add", "go.mod")
+	run(mainRepo, "commit", "-m", "init")
+
+	// Fast .git/HEAD & .git/config reader must match RunGit remote normalization
+	id, err := ResolveIdentity(ctx, subDir)
+	if err != nil {
+		t.Fatalf("ResolveIdentity(subDir): %v", err)
+	}
+	gitRemote, err := RunGit(ctx, subDir, "remote", "get-url", "origin")
+	if err != nil {
+		t.Fatalf("RunGit remote: %v", err)
+	}
+	wantNorm := NormalizeRemote(gitRemote)
+	wantRepoID := shortHash("remote:" + wantNorm)
+	if !id.IsGit || id.CanonicalRemote != wantNorm || id.RepoID != wantRepoID || id.Subpath != "cmd/api" {
+		t.Fatalf("fast git reader mismatch: got %+v, want remote=%q repo_id=%q subpath=cmd/api", id, wantNorm, wantRepoID)
+	}
+
+	// Worktree (.git file) fallback parity
+	wtRepo := filepath.Join(base, "wt-app")
+	run(mainRepo, "worktree", "add", wtRepo, "-b", "wt")
+	idWT, err := ResolveIdentity(ctx, wtRepo)
+	if err != nil {
+		t.Fatalf("ResolveIdentity(wtRepo): %v", err)
+	}
+	if idWT.RepoID != id.RepoID || idWT.CanonicalRemote != id.CanonicalRemote {
+		t.Fatalf("worktree fallback mismatch: got %+v, want %+v", idWT, id)
+	}
+
+	// Complex .git/config directive ([include]) falls back to RunGit cleanly
+	cfgPath := filepath.Join(mainRepo, ".git", "config")
+	origCfg, _ := os.ReadFile(cfgPath)
+	_ = os.WriteFile(cfgPath, append(origCfg, []byte("\n[include]\n\tpath = /nonexistent/extra.cfg\n")...), 0o644)
+	idFallback, err := ResolveIdentity(ctx, mainRepo)
+	if err != nil {
+		t.Fatalf("ResolveIdentity with [include] fallback: %v", err)
+	}
+	if idFallback.RepoID != id.RepoID {
+		t.Fatalf("fallback RepoID mismatch: got %q, want %q", idFallback.RepoID, id.RepoID)
+	}
+
+	// DetectStackWithOptions(SkipGitStatus: true) omits dirty files while SkipGitStatus: false includes them
+	_ = os.WriteFile(filepath.Join(mainRepo, "go.mod"), []byte("module example.com/fast\n// dirty\n"), 0o644)
+	fpSkipped := DetectStackWithOptions(ctx, id, mainRepo, "", DetectStackOptions{SkipGitStatus: true})
+	if len(fpSkipped.ChangedFiles) != 0 {
+		t.Fatalf("expected SkipGitStatus=true to omit ChangedFiles, got %v", fpSkipped.ChangedFiles)
+	}
+	fpFull := DetectStackWithOptions(ctx, id, mainRepo, "", DetectStackOptions{SkipGitStatus: false})
+	if len(fpFull.ChangedFiles) != 1 || fpFull.ChangedFiles[0] != "go.mod" {
+		t.Fatalf("expected SkipGitStatus=false to detect dirty go.mod, got %v", fpFull.ChangedFiles)
+	}
+}

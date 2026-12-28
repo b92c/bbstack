@@ -21,6 +21,7 @@ import (
 type Engine struct {
 	mu       sync.RWMutex
 	wg       sync.WaitGroup
+	closed   bool
 	stores   map[string]*storage.Store
 	vecCache map[string]map[string]storage.EmbeddingEntry // profile -> learning_id -> entry
 	embedder embeddings.Embedder
@@ -38,7 +39,17 @@ func NewEngine(embedder embeddings.Embedder) *Engine {
 }
 
 func (e *Engine) Close() {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		e.wg.Wait()
+		return
+	}
+	e.closed = true
+	e.mu.Unlock()
+
 	e.wg.Wait()
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, st := range e.stores {
@@ -47,11 +58,40 @@ func (e *Engine) Close() {
 	e.stores = make(map[string]*storage.Store)
 }
 
+// StartWarmProfile asynchronously pre-opens the SQLite store and vector cache for h,
+// checking closed and incrementing WaitGroup atomically under e.mu before spawning.
+func (e *Engine) StartWarmProfile(h *profile.Handle, timeout time.Duration) {
+	if h == nil || h.IsQuarantined() {
+		return
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+
+	go func() {
+		defer e.wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, _ = e.StoreFor(ctx, h)
+	}()
+}
+
 func (e *Engine) StoreFor(ctx context.Context, h *profile.Handle) (*storage.Store, error) {
 	if h == nil || h.IsQuarantined() {
 		return nil, fmt.Errorf("profile is quarantined or nil")
 	}
 	e.mu.RLock()
+	if e.closed {
+		e.mu.RUnlock()
+		return nil, fmt.Errorf("retrieval engine closed")
+	}
 	st, ok := e.stores[h.Name()]
 	e.mu.RUnlock()
 	if ok {
@@ -60,6 +100,9 @@ func (e *Engine) StoreFor(ctx context.Context, h *profile.Handle) (*storage.Stor
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.closed {
+		return nil, fmt.Errorf("retrieval engine closed")
+	}
 	if st, ok := e.stores[h.Name()]; ok {
 		return st, nil
 	}
@@ -330,21 +373,29 @@ func (e *Engine) RecordEvent(ctx context.Context, h *profile.Handle, id repo.Ide
 
 	// Index embedding asynchronously without blocking caller (tracked by WaitGroup for clean Close)
 	if h.Config().Context.Embeddings != "disabled" {
-		e.wg.Add(1)
-		go func(profileName, lrnID, repoID, text string) {
-			defer e.wg.Done()
-			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			if vec, err := e.embedder.Embed(bgCtx, text); err == nil && len(vec) > 0 {
-				_ = st.SaveEmbedding(bgCtx, lrnID, e.embedder.ModelID(), vec)
-				e.mu.Lock()
-				if e.vecCache[profileName] == nil {
-					e.vecCache[profileName] = make(map[string]storage.EmbeddingEntry)
+		e.mu.Lock()
+		if !e.closed {
+			e.wg.Add(1)
+			e.mu.Unlock()
+			go func(profileName, lrnID, repoID, text string) {
+				defer e.wg.Done()
+				bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if vec, err := e.embedder.Embed(bgCtx, text); err == nil && len(vec) > 0 {
+					_ = st.SaveEmbedding(bgCtx, lrnID, e.embedder.ModelID(), vec)
+					e.mu.Lock()
+					if !e.closed {
+						if e.vecCache[profileName] == nil {
+							e.vecCache[profileName] = make(map[string]storage.EmbeddingEntry)
+						}
+						e.vecCache[profileName][lrnID] = storage.EmbeddingEntry{Scope: "repo", RepoID: repoID, Vec: vec}
+					}
+					e.mu.Unlock()
 				}
-				e.vecCache[profileName][lrnID] = storage.EmbeddingEntry{Scope: "repo", RepoID: repoID, Vec: vec}
-				e.mu.Unlock()
-			}
-		}(h.Name(), saved.LearningID, id.RepoID, saved.Title+" "+saved.Content)
+			}(h.Name(), saved.LearningID, id.RepoID, saved.Title+" "+saved.Content)
+		} else {
+			e.mu.Unlock()
+		}
 	}
 
 	return mcpserver.RecordEventResult{

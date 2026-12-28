@@ -97,8 +97,29 @@ func newDoctorCmd() *cobra.Command {
 				if _, err := config.LoadProfile(paths, name); err != nil {
 					fmt.Printf("[FAIL] Profile %q: %v\n", dlp.SanitizeTerminalLine(name), dlp.SanitizeTerminalLine(err.Error()))
 					issues++
-				} else {
-					fmt.Printf("[OK]   Profile %q validated (zero literal secrets)\n", dlp.SanitizeTerminalLine(name))
+					continue
+				}
+				fmt.Printf("[OK]   Profile %q validated (zero literal secrets)\n", dlp.SanitizeTerminalLine(name))
+
+				dbItem := doctor.CheckProfileDB(cmd.Context(), paths, name)
+				fmt.Printf("[%-4s] %s\n", dlp.SanitizeTerminalLine(dbItem.Status), dlp.SanitizeTerminalLine(dbItem.Detail))
+				if dbItem.Status == "FAIL" {
+					issues++
+				}
+
+				auditItem := doctor.CheckProfileDLPAudit(paths, name)
+				fmt.Printf("[%-4s] %s\n", dlp.SanitizeTerminalLine(auditItem.Status), dlp.SanitizeTerminalLine(auditItem.Detail))
+
+				latItem := doctor.CheckProfileLatency(paths, name)
+				fmt.Printf("[%-4s] %s\n", dlp.SanitizeTerminalLine(latItem.Status), dlp.SanitizeTerminalLine(latItem.Detail))
+			}
+
+			// Check cross-profile repo isolation (work vs personal share 0 repo_ids)
+			if len(global.Profiles) > 1 {
+				overlapItem := doctor.CheckCrossProfileRepoOverlap(cmd.Context(), paths, global.Profiles)
+				fmt.Printf("[%-4s] %s\n", dlp.SanitizeTerminalLine(overlapItem.Status), dlp.SanitizeTerminalLine(overlapItem.Detail))
+				if overlapItem.Status == "FAIL" {
+					issues++
 				}
 			}
 
@@ -108,6 +129,11 @@ func newDoctorCmd() *cobra.Command {
 				if gitItem.Status == "FAIL" {
 					issues++
 				}
+			}
+
+			// Check Tier-1 agent hook/MCP registration status
+			for _, agItem := range doctor.CheckTier1AgentIntegrations() {
+				fmt.Printf("[%-4s] %s\n", dlp.SanitizeTerminalLine(agItem.Status), dlp.SanitizeTerminalLine(agItem.Detail))
 			}
 
 			cat, loadErrs := skills.LoadLayered(paths.SkillsDir(), nil, "")

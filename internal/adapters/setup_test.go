@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -38,6 +39,35 @@ func TestSetupAgent_PreservesExistingKeysAndIdempotent(t *testing.T) {
 	}
 	if _, err := os.Stat(claudeJSON + ".bbstack.bak"); err != nil {
 		t.Fatalf("expected backup file: %v", err)
+	}
+
+	// Verify ~/.claude/settings.json registers SessionStart, PostToolUse, Stop, and SessionEnd idempotently
+	settingsBytes, err := os.ReadFile(filepath.Join(fakeHome, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatalf("read claude settings.json: %v", err)
+	}
+	var settingsParsed map[string]any
+	if err := json.Unmarshal(settingsBytes, &settingsParsed); err != nil {
+		t.Fatalf("unmarshal claude settings.json: %v", err)
+	}
+	hooksMap := settingsParsed["hooks"].(map[string]any)
+	wantClaudeEvents := map[string]string{
+		"SessionStart": "hook claude session-start",
+		"PostToolUse":  "hook claude post-tool",
+		"Stop":         "hook claude stop",
+		"SessionEnd":   "hook claude session-end",
+	}
+	for ev, wantCmd := range wantClaudeEvents {
+		entries, ok := hooksMap[ev].([]any)
+		if !ok || len(entries) != 1 {
+			t.Fatalf("claude hooks.%s expected 1 entry (idempotent), got %v", ev, hooksMap[ev])
+		}
+		outer := entries[0].(map[string]any)
+		inner := outer["hooks"].([]any)
+		cmd, _ := inner[0].(map[string]any)["command"].(string)
+		if !strings.Contains(cmd, wantCmd) {
+			t.Fatalf("claude hooks.%s command = %q, want substring %q", ev, cmd, wantCmd)
+		}
 	}
 }
 
@@ -179,5 +209,164 @@ func TestSetupAntigravity_PreservesExistingMCPAndHooks(t *testing.T) {
 		if _, ok := bbHooks[ev]; !ok {
 			t.Fatalf("missing bbstack hook event %q", ev)
 		}
+	}
+}
+
+func TestSetupOpenCode_PluginAtomicIdempotentPreservesAndRejectsSymlinks(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	ocDir := filepath.Join(fakeHome, ".config", "opencode")
+	pluginDir := filepath.Join(ocDir, "plugin")
+	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(ocDir, "opencode.json")
+	_ = os.WriteFile(cfgFile, []byte(`{"theme":"catppuccin","mcp":{"other":{"type":"local","command":["echo"]}}}`), 0o600)
+
+	siblingPlugin := filepath.Join(pluginDir, "ai-traffic-lights.js")
+	siblingBody := "export default { id: \"ai-traffic-lights\" }\n"
+	_ = os.WriteFile(siblingPlugin, []byte(siblingBody), 0o600)
+
+	// Run twice to verify idempotency
+	for i := 0; i < 2; i++ {
+		if _, err := SetupAgentWithOptions(AgentOpenCode, "/usr/local/bin/bbstack", SetupOptions{Profile: "personal"}); err != nil {
+			t.Fatalf("SetupAgentWithOptions opencode run %d: %v", i+1, err)
+		}
+	}
+
+	// Verify opencode.json preserved existing keys and added mcp.bbstack
+	cb, err := os.ReadFile(cfgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfgParsed map[string]any
+	if err := json.Unmarshal(cb, &cfgParsed); err != nil {
+		t.Fatal(err)
+	}
+	if cfgParsed["theme"] != "catppuccin" {
+		t.Fatalf("lost theme key in opencode.json: %v", cfgParsed)
+	}
+	mcpMap := cfgParsed["mcp"].(map[string]any)
+	if _, ok := mcpMap["other"]; !ok {
+		t.Fatal("lost sibling mcp.other entry in opencode.json")
+	}
+	bbEntry := mcpMap["bbstack"].(map[string]any)
+	if bbEntry["type"] != "local" || bbEntry["enabled"] != true {
+		t.Fatalf("unexpected mcp.bbstack config: %v", bbEntry)
+	}
+
+	// Verify sibling ai-traffic-lights.js untouched
+	if gotSib, err := os.ReadFile(siblingPlugin); err != nil || string(gotSib) != siblingBody {
+		t.Fatalf("sibling plugin modified or missing: err=%v body=%q", err, string(gotSib))
+	}
+
+	// Verify plugin/bbstack.js V2 export contract & synchronous teardown flush
+	pluginFile := filepath.Join(pluginDir, "bbstack.js")
+	pb, err := os.ReadFile(pluginFile)
+	if err != nil {
+		t.Fatalf("read bbstack.js: %v", err)
+	}
+	pluginText := string(pb)
+	for _, wantSub := range []string{
+		`id: "bbstack"`,
+		`async setup(ctx)`,
+		`session-start`,
+		`post-tool`,
+		`stop`,
+		`spawnSync`,
+		`activeSessions`,
+		`activeSessions.add(sid)`,
+		`activeSessions.delete(sid)`,
+		`spawnSync(BBSTACK_BIN, ["hook", "opencode", "stop"]`,
+		`activeSessions.clear()`,
+	} {
+		if !strings.Contains(pluginText, wantSub) {
+			t.Fatalf("expected bbstack.js to contain %q", wantSub)
+		}
+	}
+	if info, err := os.Lstat(pluginFile); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on bbstack.js, err=%v mode=%v", err, info.Mode())
+	}
+
+	// Symlink file rejection
+	evilTarget := filepath.Join(fakeHome, "evil-plugin-target.js")
+	_ = os.WriteFile(evilTarget, []byte("keep"), 0o600)
+	_ = os.Remove(pluginFile)
+	if err := os.Symlink(evilTarget, pluginFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetupAgent(AgentOpenCode, "/usr/local/bin/bbstack"); err == nil {
+		t.Fatal("expected SetupAgent(opencode) to reject symlinked bbstack.js")
+	}
+	if gotEvil, _ := os.ReadFile(evilTarget); string(gotEvil) != "keep" {
+		t.Fatal("SetupAgent(opencode) modified symlink target!")
+	}
+
+	// Symlink plugin directory rejection
+	symHome := t.TempDir()
+	t.Setenv("HOME", symHome)
+	symOC := filepath.Join(symHome, ".config", "opencode")
+	_ = os.MkdirAll(symOC, 0o700)
+	evilDir := filepath.Join(symHome, "evil-plugin-dir")
+	_ = os.MkdirAll(evilDir, 0o700)
+	if err := os.Symlink(evilDir, filepath.Join(symOC, "plugin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetupAgent(AgentOpenCode, "/usr/local/bin/bbstack"); err == nil {
+		t.Fatal("expected SetupAgent(opencode) to reject symlinked plugin directory")
+	}
+}
+
+func TestSetupGemini_UpgradesLegacyFlatSessionStartWithoutDuplicates(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	geminiSettings := filepath.Join(fakeHome, ".gemini", "settings.json")
+	_ = os.MkdirAll(filepath.Dir(geminiSettings), 0o700)
+	_ = os.WriteFile(geminiSettings, []byte(`{
+		"hooks": {
+			"SessionStart": [
+				{"name": "bbstack-session-start", "type": "command", "command": "/old/bbstack hook gemini session-start"},
+				{"name": "other-tool", "type": "command", "command": "echo keep"}
+			]
+		}
+	}`), 0o600)
+
+	for i := 0; i < 2; i++ {
+		if _, err := SetupAgent(AgentGemini, "/usr/local/bin/bbstack"); err != nil {
+			t.Fatalf("SetupAgent gemini run %d: %v", i+1, err)
+		}
+	}
+
+	b, err := os.ReadFile(geminiSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(b, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	hooks := parsed["hooks"].(map[string]any)
+	ss := hooks["SessionStart"].([]any)
+	if len(ss) != 2 {
+		t.Fatalf("expected 2 SessionStart entries (upgraded bbstack + other-tool), got %d: %v", len(ss), ss)
+	}
+	bbstackCount := 0
+	for _, item := range ss {
+		m := item.(map[string]any)
+		if inner, ok := m["hooks"].([]any); ok {
+			for _, ih := range inner {
+				if ihm, ok := ih.(map[string]any); ok && ihm["name"] == "bbstack-session-start" {
+					bbstackCount++
+					if cmd, _ := ihm["command"].(string); !strings.Contains(cmd, "/usr/local/bin/bbstack") {
+						t.Fatalf("expected upgraded command path, got %q", cmd)
+					}
+				}
+			}
+		}
+	}
+	if bbstackCount != 1 {
+		t.Fatalf("expected exactly 1 bbstack-session-start hook after upgrade, got %d", bbstackCount)
 	}
 }

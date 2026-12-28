@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/b92c/bbstack/internal/config"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -23,6 +26,50 @@ func newInitCmd() *cobra.Command {
 			}
 			if err := paths.EnsureLayout(); err != nil {
 				return err
+			}
+
+			homeDir, _ := os.UserHomeDir()
+			personalSuggested := detectExistingDirGlob(homeDir, "repos", "personal")
+			workSuggested := detectExistingDirGlob(homeDir, "work")
+
+			isTTY := isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
+			if !nonInteractive && isTTY {
+				reader := bufio.NewReader(os.Stdin)
+				if personalPath == "" {
+					if personalSuggested != "" {
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Personal repos path glob [%s]: ", personalSuggested)
+					} else {
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), "Personal repos path glob (e.g. ~/repos/**, Enter to skip): ")
+					}
+					line, _ := reader.ReadString('\n')
+					line = strings.TrimSpace(line)
+					if line != "" {
+						personalPath = line
+					} else if personalSuggested != "" {
+						personalPath = personalSuggested
+					}
+				}
+				if workPath == "" {
+					if workSuggested != "" {
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Work repos path glob [%s]: ", workSuggested)
+					} else {
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), "Work repos path glob (e.g. ~/work/**, Enter to skip): ")
+					}
+					line, _ := reader.ReadString('\n')
+					line = strings.TrimSpace(line)
+					if line != "" {
+						workPath = line
+					} else if workSuggested != "" {
+						workPath = workSuggested
+					}
+				}
+			} else {
+				if personalPath == "" && personalSuggested != "" {
+					personalPath = personalSuggested
+				}
+				if workPath == "" && workSuggested != "" {
+					workPath = workSuggested
+				}
 			}
 
 			global := config.GlobalConfig{
@@ -54,12 +101,14 @@ func newInitCmd() *cobra.Command {
 				return err
 			}
 
-			fmt.Printf("Initialized bbstack:\n")
-			fmt.Printf("  Config: %s\n", paths.ConfigDir)
-			fmt.Printf("  Data:   %s\n", paths.DataDir)
-			fmt.Printf("  State:  %s\n", paths.StateDir)
-			fmt.Printf("Next: run 'bbstack doctor' and 'bbstack setup all'\n")
-			_ = nonInteractive
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Initialized bbstack:\n")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Config: %s\n", paths.ConfigDir)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Data:   %s\n", paths.DataDir)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  State:  %s\n", paths.StateDir)
+			if personalPath == "" {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "WARN: no --personal-path specified and neither ~/repos nor ~/personal found; unmatched_policy=quarantine will quarantine repositories until match.paths is set (e.g. re-run 'bbstack init --personal-path ~/repos/**').\n")
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Next: run 'bbstack doctor' and 'bbstack setup all'\n")
 			return nil
 		},
 	}
@@ -68,6 +117,19 @@ func newInitCmd() *cobra.Command {
 	cmd.Flags().StringVar(&personalPath, "personal-path", "", "Optional path glob for personal profile (e.g. ~/personal/**)")
 	cmd.Flags().BoolVar(&nonInteractive, "yes", false, "Accept defaults non-interactively")
 	return cmd
+}
+
+func detectExistingDirGlob(homeDir string, candidates ...string) string {
+	if homeDir == "" {
+		return ""
+	}
+	for _, name := range candidates {
+		full := filepath.Join(homeDir, name)
+		if info, err := os.Stat(full); err == nil && info.IsDir() {
+			return "~/" + name + "/**"
+		}
+	}
+	return ""
 }
 
 func seedStarterSkills(skillsDir string) error {

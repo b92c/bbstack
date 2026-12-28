@@ -33,9 +33,19 @@ var manifestFiles = []string{
 	"docker-compose.yaml",
 }
 
+// DetectStackOptions configures optional behavior for DetectStackWithOptions.
+type DetectStackOptions struct {
+	SkipGitStatus bool
+}
+
 // DetectStack inspects cwd up to id.RootPath (supporting monorepos) and caches the result if cacheDir != "".
 // When skipGitStatus is true (e.g., quarantined repositories), git status is not executed.
 func DetectStack(ctx context.Context, id Identity, cwd string, cacheDir string, skipGitStatus bool) StackFingerprint {
+	return DetectStackWithOptions(ctx, id, cwd, cacheDir, DetectStackOptions{SkipGitStatus: skipGitStatus})
+}
+
+// DetectStackWithOptions inspects cwd up to id.RootPath (supporting monorepos) with configurable options.
+func DetectStackWithOptions(ctx context.Context, id Identity, cwd string, cacheDir string, opts DetectStackOptions) StackFingerprint {
 	absCwd, err := filepath.Abs(cwd)
 	if err != nil {
 		absCwd = cwd
@@ -47,8 +57,8 @@ func DetectStack(ctx context.Context, id Identity, cwd string, cacheDir string, 
 		Dependencies: make(map[string]string),
 	}
 
-	// Collect changed files via non-blocking git status if inside a git repo and not quarantined.
-	if id.IsGit && !skipGitStatus {
+	// Collect changed files via non-blocking git status if inside a git repo and not skipped.
+	if id.IsGit && !opts.SkipGitStatus {
 		if out, err := RunGit(ctx, id.RootPath, "status", "--porcelain"); err == nil && out != "" {
 			for _, line := range strings.Split(out, "\n") {
 				if len(line) > 3 {

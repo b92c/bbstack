@@ -9,6 +9,7 @@ import (
 
 	"github.com/b92c/bbstack/internal/config"
 	"github.com/b92c/bbstack/internal/embeddings"
+	"github.com/b92c/bbstack/internal/mcpserver"
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/repo"
 	"github.com/b92c/bbstack/internal/storage"
@@ -65,6 +66,44 @@ func TestHybridRetrieval_SemanticAndLexicalRRF(t *testing.T) {
 	}
 	if len(hits) == 0 || hits[0].LearningID != l.LearningID {
 		t.Fatalf("expected %s at rank 0, got %+v", l.LearningID, hits)
+	}
+}
+
+func TestEngine_WarmProfileAndClose(t *testing.T) {
+	var _ mcpserver.MemoryWarmer = (*Engine)(nil)
+
+	tmp := t.TempDir()
+	t.Setenv("BBSTACK_HOME", tmp)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureLayout()
+	g := config.GlobalConfig{Version: 1, UnmatchedPolicy: "quarantine", Profiles: []string{"personal"}}
+	_ = config.SaveGlobal(paths, g)
+	_ = config.SaveProfile(paths, config.DefaultProfileConfig("personal"))
+
+	res, err := profile.NewResolver(paths, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := res.ResolveLockedProfile("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(embeddings.NoopEmbedder{})
+	eng.StartWarmProfile(h, 5*time.Second)
+	eng.Close()
+
+	// Post-Close calls must be rejected cleanly without opening new stores or racing WaitGroup.
+	eng.StartWarmProfile(h, 5*time.Second)
+	if _, err := eng.StoreFor(context.Background(), h); err == nil {
+		t.Fatal("expected StoreFor after Close to return error")
+	}
+
+	// Rapid StartWarmProfile + immediate Close iterations must be race-free.
+	for i := 0; i < 20; i++ {
+		e2 := NewEngine(embeddings.NoopEmbedder{})
+		e2.StartWarmProfile(h, 5*time.Second)
+		e2.Close()
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 func main() {
 	// Fast-path for lifecycle hooks: bypasses Cobra/TUI and embedding initialization for ~10ms cold-start.
 	if len(os.Args) >= 2 && os.Args[1] == "hook" {
-		if err := cli.RunHookFastPath(os.Args[2:], capture.HandleHook); err != nil {
+		if err := cli.RunHookFastPathCLI(os.Args[2:], capture.HandleHook); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

@@ -25,15 +25,15 @@ type Citation struct {
 }
 
 type Candidate struct {
-	Action            string            `json:"action"` // CREATE_NEW | MERGE_INTO | REINFORCE | CONTRADICT | DISCARD_NOISE
-	TargetLearningID  string            `json:"target_learning_id,omitempty"`
-	Scope             string            `json:"scope"` // repo | profile | stack
-	Kind              string            `json:"kind"`  // rule | decision | anti_pattern | pitfall | preference
-	Title             string            `json:"title"`
-	Content           string            `json:"content"`
-	Tags              []string          `json:"tags"`
-	DepConstraints    map[string]string `json:"dep_constraints,omitempty"`
-	Citations         []Citation        `json:"citations"`
+	Action           string            `json:"action"` // CREATE_NEW | MERGE_INTO | REINFORCE | CONTRADICT | DISCARD_NOISE
+	TargetLearningID string            `json:"target_learning_id,omitempty"`
+	Scope            string            `json:"scope,omitempty"` // repo | profile | stack
+	Kind             string            `json:"kind,omitempty"`  // rule | decision | anti_pattern | pitfall | preference
+	Title            string            `json:"title,omitempty"`
+	Content          string            `json:"content,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
+	DepConstraints   map[string]string `json:"dep_constraints,omitempty"`
+	Citations        []Citation        `json:"citations,omitempty"`
 }
 
 type DreamOutput struct {
@@ -57,10 +57,14 @@ type HTTPClient struct {
 }
 
 func NewClient(p config.ProviderConfig, apiKey string) *HTTPClient {
+	timeout := 60 * time.Second
+	if p.Type == "ollama" {
+		timeout = 180 * time.Second
+	}
 	return &HTTPClient{
 		Provider: p,
 		APIKey:   apiKey,
-		HTTP:     policy.NewProviderHTTPClient(p, 45*time.Second),
+		HTTP:     policy.NewProviderHTTPClient(p, timeout),
 	}
 }
 
@@ -86,18 +90,26 @@ func (c *HTTPClient) Analyze(ctx context.Context, systemPrompt, userPrompt strin
 		return DreamOutput{}, usage, err
 	}
 
-	rawJSON = stripMarkdownFence(rawJSON)
+	rawJSON = extractJSONObject(rawJSON)
+	var rawDoc any
+	if err := json.Unmarshal([]byte(rawJSON), &rawDoc); err != nil {
+		return DreamOutput{}, usage, fmt.Errorf("invalid dream JSON output: %w", err)
+	}
+	if err := config.ValidateAgainstSchema(schemas.DreamOutputSchema, rawDoc); err != nil {
+		return DreamOutput{}, usage, fmt.Errorf("dream output schema validation failed: %w", err)
+	}
 	var out DreamOutput
 	if err := json.Unmarshal([]byte(rawJSON), &out); err != nil {
 		return DreamOutput{}, usage, fmt.Errorf("invalid dream JSON output: %w", err)
 	}
-	if err := config.ValidateAgainstSchema(schemas.DreamOutputSchema, out); err != nil {
-		return DreamOutput{}, usage, fmt.Errorf("dream output schema validation failed: %w", err)
-	}
 
-	// Filter out any candidate with fabricated citations (anti-hallucination check).
+	// Filter out any non-DISCARD_NOISE candidate with fabricated citations (anti-hallucination check).
 	verified := make([]Candidate, 0, len(out.Candidates))
 	for _, cand := range out.Candidates {
+		if cand.Action == "DISCARD_NOISE" {
+			verified = append(verified, cand)
+			continue
+		}
 		ok := false
 		for _, cit := range cand.Citations {
 			if validSourceIDs[cit.SourceID] {
@@ -118,11 +130,13 @@ func (c *HTTPClient) callAnthropic(ctx context.Context, sys, usr string) (string
 	if base == "" {
 		base = "https://api.anthropic.com"
 	}
+	jsonSys := strings.TrimSpace(sys) + "\n\nRespond with a single valid JSON object matching the schema only. Do not include markdown fences, commentary, or any text outside the JSON object."
 	payload, _ := json.Marshal(map[string]any{
-		"model":      c.Provider.Model,
-		"max_tokens": 2048,
-		"system":     sys,
-		"messages":   []map[string]string{{"role": "user", "content": usr}},
+		"model":       c.Provider.Model,
+		"max_tokens":  4096,
+		"temperature": 0,
+		"system":      jsonSys,
+		"messages":    []map[string]string{{"role": "user", "content": usr}},
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/v1/messages", bytes.NewReader(payload))
 	if err != nil {
@@ -223,6 +237,41 @@ func (c *HTTPClient) callGemini(ctx context.Context, sys, usr string) (string, U
 	return text, u, nil
 }
 
+var ollamaDreamJSONSchema = map[string]any{
+	"type":     "object",
+	"required": []string{"candidates"},
+	"properties": map[string]any{
+		"candidates": map[string]any{
+			"type": "array",
+			"items": map[string]any{
+				"type":     "object",
+				"required": []string{"action", "target_learning_id", "scope", "kind", "title", "content", "tags", "citations"},
+				"properties": map[string]any{
+					"action":             map[string]any{"type": "string", "enum": []string{"CREATE_NEW", "MERGE_INTO", "REINFORCE", "CONTRADICT", "DISCARD_NOISE"}},
+					"target_learning_id": map[string]any{"type": "string"},
+					"scope":              map[string]any{"type": "string", "enum": []string{"repo", "profile", "stack"}},
+					"kind":               map[string]any{"type": "string", "enum": []string{"rule", "decision", "anti_pattern", "pitfall", "preference"}},
+					"title":              map[string]any{"type": "string"},
+					"content":            map[string]any{"type": "string"},
+					"tags":               map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"citations": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type":     "object",
+							"required": []string{"source_type", "source_id", "excerpt"},
+							"properties": map[string]any{
+								"source_type": map[string]any{"type": "string", "enum": []string{"session", "event"}},
+								"source_id":   map[string]any{"type": "string"},
+								"excerpt":     map[string]any{"type": "string"},
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+}
+
 func (c *HTTPClient) callOpenAICompat(ctx context.Context, sys, usr string) (string, Usage, error) {
 	base := c.Provider.BaseURL
 	if base == "" {
@@ -232,9 +281,20 @@ func (c *HTTPClient) callOpenAICompat(ctx context.Context, sys, usr string) (str
 			base = "https://api.openai.com/v1"
 		}
 	}
+	responseFormat := map[string]any{"type": "json_object"}
+	if c.Provider.Type == "ollama" {
+		responseFormat = map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   "dream_output",
+				"schema": ollamaDreamJSONSchema,
+			},
+		}
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"model":           c.Provider.Model,
-		"response_format": map[string]string{"type": "json_object"},
+		"temperature":     0,
+		"response_format": responseFormat,
 		"messages": []map[string]string{
 			{"role": "system", "content": sys},
 			{"role": "user", "content": usr},
@@ -298,14 +358,59 @@ func estimateCost(inTok, outTok int) float64 {
 	return (float64(inTok)*0.50 + float64(outTok)*2.00) / 1_000_000.0
 }
 
+func extractJSONObject(s string) string {
+	s = stripMarkdownFence(s)
+	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+		return s
+	}
+	start := -1
+	depth := 0
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+			continue
+		}
+		if ch == '{' {
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		} else if ch == '}' && depth > 0 {
+			depth--
+			if depth == 0 && start >= 0 {
+				return strings.TrimSpace(s[start : i+1])
+			}
+		}
+	}
+	return s
+}
+
 func stripMarkdownFence(s string) string {
 	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "```json") {
-		s = strings.TrimPrefix(s, "```json")
-		s = strings.TrimSuffix(s, "```")
-	} else if strings.HasPrefix(s, "```") {
-		s = strings.TrimPrefix(s, "```")
-		s = strings.TrimSuffix(s, "```")
+	for _, marker := range []string{"```json", "```JSON", "```"} {
+		if idx := strings.Index(s, marker); idx >= 0 {
+			after := s[idx+len(marker):]
+			if end := strings.Index(after, "```"); end >= 0 {
+				return strings.TrimSpace(after[:end])
+			}
+		}
 	}
-	return strings.TrimSpace(s)
+	return s
 }

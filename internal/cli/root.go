@@ -24,9 +24,13 @@ type AppHooks struct {
 }
 
 func Execute(hooks AppHooks) error {
+	return newRootCmd(hooks).Execute()
+}
+
+func newRootCmd(hooks AppHooks) *cobra.Command {
 	root := &cobra.Command{
-		Use:   "bbstack",
-		Short: "Local-First Context & Memory Control Plane for AI Agents",
+		Use:          "bbstack",
+		Short:        "Local-First Context & Memory Control Plane for AI Agents",
 		SilenceUsage: true,
 	}
 
@@ -46,7 +50,20 @@ func Execute(hooks AppHooks) error {
 		hooks.ExtraCommands(root)
 	}
 
-	return root.Execute()
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+
+	defaultHelp := root.HelpFunc()
+	root.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		if cmd == root {
+			_, _ = fmt.Fprint(cmd.OutOrStdout(), renderRootHelp(root, cmd.OutOrStdout(), shouldUseColor(cmd.OutOrStdout())))
+			return
+		}
+		defaultHelp(cmd, args)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nDocs: %s\n", repoGitHubURL)
+	})
+
+	return root
 }
 
 func newVersionCmd() *cobra.Command {
