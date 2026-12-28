@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +12,53 @@ import (
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/repo"
 )
+
+func TestStore_RejectsSymlinkAndSets0600Perms(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("BBSTACK_HOME", tmp)
+	paths, _ := config.ResolvePaths()
+	_ = paths.EnsureLayout()
+	g := config.GlobalConfig{Version: 1, UnmatchedPolicy: "quarantine", Profiles: []string{"personal"}}
+	_ = config.SaveGlobal(paths, g)
+	_ = config.SaveProfile(paths, config.DefaultProfileConfig("personal"))
+
+	res, err := profile.NewResolver(paths, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := res.Resolve("personal", repo.Identity{RepoID: "p1", DisplayName: "app", RootPath: tmp})
+
+	// 1. Newly created DB must have 0600 permissions
+	st, err := Open(h)
+	if err != nil {
+		t.Fatalf("Open personal store: %v", err)
+	}
+	_ = st.Close()
+	fi, err := os.Stat(h.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected memory.db mode 0600, got %o", perm)
+	}
+
+	// 2. Replace memory.db with symlink pointing to an external file -> Open must refuse
+	outside := filepath.Join(t.TempDir(), "outside.db")
+	if err := os.WriteFile(outside, []byte("not-our-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(h.DBPath())
+	if err := os.Symlink(outside, h.DBPath()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(h); err == nil {
+		t.Fatal("expected storage.Open to refuse symlinked memory.db")
+	}
+	gotOutside, _ := os.ReadFile(outside)
+	if string(gotOutside) != "not-our-db" {
+		t.Fatalf("external file was modified through symlink: %q", gotOutside)
+	}
+}
 
 func TestStore_QuarantineRefusedAndDLPRedactedAndFTS5Sanitized(t *testing.T) {
 	ctx := context.Background()

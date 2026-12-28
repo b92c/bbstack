@@ -80,6 +80,32 @@ func TestResolver_RemoteAndQuarantineAndAmbiguity(t *testing.T) {
 		t.Fatalf("expected spoofed remote outside work paths to be quarantined, got %q", spoofed.Name())
 	}
 
+	// 1c. Explicit non-strict profile inside strict work path must be quarantined
+	explicitBypass, err := res.Resolve("personal", repo.Identity{
+		RepoID:          "1111",
+		CanonicalRemote: "github.com/acme-corp/billing",
+		RootPath:        filepath.Join(workDir, "billing"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !explicitBypass.IsQuarantined() {
+		t.Fatalf("expected explicit personal inside strict work path to be quarantined, got %q", explicitBypass.Name())
+	}
+
+	// 1d. Spoofed personal git_remote (on a standard profile with empty match.paths) inside strict work path must be quarantined
+	hijack, err := res.ResolveAuto(repo.Identity{
+		RepoID:          "1111",
+		CanonicalRemote: "github.com/b92c/spoofed",
+		RootPath:        filepath.Join(workDir, "billing"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hijack.IsQuarantined() {
+		t.Fatalf("expected spoofed personal remote inside strict work path to be quarantined, got %q", hijack.Name())
+	}
+
 	// 2. Unknown repo falls into quarantine
 	q, err := res.Resolve("", repo.Identity{
 		RepoID:          "2222",

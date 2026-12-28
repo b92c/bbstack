@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -29,8 +27,8 @@ var builtinRules = []Rule{
 	{Name: "SLACK_TOKEN", Pattern: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{16,}\b`)},
 	{Name: "STRIPE_KEY", Pattern: regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b`)},
 	{Name: "JWT_TOKEN", Pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)},
-	{Name: "PEM_PRIVATE_KEY", Pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)},
-	{Name: "DB_CONN_PASSWORD", Pattern: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?)://[^:\s/@]+:[^/@\s"']+@[^\s"']+`)},
+	{Name: "PEM_PRIVATE_KEY", Pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[^\n]*\n.+)`)},
+	{Name: "DB_CONN_PASSWORD", Pattern: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?)://[^:\s/@]*:[^/@\s"']+@[^\s"']+`)},
 	{Name: "BEARER_TOKEN", Pattern: regexp.MustCompile(`(?i)\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{20,}|Basic\s+[A-Za-z0-9+/=]{8,})`)},
 	{Name: "GENERIC_SECRET_ASSIGN", Pattern: regexp.MustCompile(`(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?([A-Za-z0-9._~+/=-]{12,})(?:\\?['"])?`)},
 }
@@ -39,7 +37,7 @@ var (
 	uuidRe     = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	bareHexRe  = regexp.MustCompile(`(?i)^[0-9a-f]{40,64}$`)
 	funcCallRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*\([^)]*\)$`)
-	assignRe   = regexp.MustCompile(`(?i)\b(?:token|secret|password|api_key|bearer|key)(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?([^\s'"\\]{16,})(?:\\?['"])?`)
+	assignRe   = regexp.MustCompile(`(?i)\b(?:token|secret|password|api_key|bearer|key)(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?([^\s'"\\]{12,})(?:\\?['"])?`)
 )
 
 type RedactResult struct {
@@ -145,9 +143,6 @@ func (r *Redactor) Sanitize(input string) RedactResult {
 }
 
 func (r *Redactor) writeAudit(rules []string, raw string) {
-	if err := os.MkdirAll(filepath.Dir(r.auditLog), 0o700); err != nil {
-		return
-	}
 	sum := sha256.Sum256([]byte(raw))
 	entry := map[string]any{
 		"ts":           time.Now().UTC().Format(time.RFC3339),
@@ -157,12 +152,7 @@ func (r *Redactor) writeAudit(rules []string, raw string) {
 		"payload_hash": hex.EncodeToString(sum[:8]),
 	}
 	b, _ := json.Marshal(entry)
-	f, err := os.OpenFile(r.auditLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-	_, _ = f.Write(append(b, '\n'))
+	_ = AppendLineNoFollow(r.auditLog, b)
 }
 
 func isBenignCodeReference(val string) bool {
@@ -189,13 +179,17 @@ func shannonEntropy(s string) float64 {
 		return 0
 	}
 	freq := make(map[rune]float64)
+	var total float64
 	for _, ch := range s {
 		freq[ch]++
+		total++
 	}
-	n := float64(len(s))
+	if total == 0 {
+		return 0
+	}
 	var ent float64
 	for _, c := range freq {
-		p := c / n
+		p := c / total
 		ent -= p * math.Log2(p)
 	}
 	return ent

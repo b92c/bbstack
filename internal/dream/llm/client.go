@@ -189,7 +189,7 @@ func (c *HTTPClient) callGemini(ctx context.Context, sys, usr string) (string, U
 	payload, _ := json.Marshal(map[string]any{
 		"systemInstruction": map[string]any{"parts": []map[string]string{{"text": sys}}},
 		"contents":          []map[string]any{{"role": "user", "parts": []map[string]string{{"text": usr}}}},
-		"generationConfig":  map[string]any{"responseMimeType": "application/json"},
+		"generationConfig":  map[string]any{"responseMimeType": "application/json", "maxOutputTokens": 4096},
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -293,6 +293,7 @@ func (c *HTTPClient) callOpenAICompat(ctx context.Context, sys, usr string) (str
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"model":           c.Provider.Model,
+		"max_tokens":      4096,
 		"temperature":     0,
 		"response_format": responseFormat,
 		"messages": []map[string]string{

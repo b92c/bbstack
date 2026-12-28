@@ -2,7 +2,7 @@
 
 **Local-First Context & Memory Control Plane for AI Coding Agents**
 
-[![Go 1.24+](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Zero CGO](https://img.shields.io/badge/CGO-0%20(Static%20Binary)-56D364)](https://github.com/ncruces/go-sqlite3)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![CI](https://github.com/b92c/bbstack/actions/workflows/ci.yml/badge.svg)](https://github.com/b92c/bbstack/actions/workflows/ci.yml)
@@ -23,7 +23,7 @@
 
 | Capability | Native Agent Memory | Cloud Memory SDKs | Manual Dotfiles | **`bbstack`** |
 | :--- | :---: | :---: | :---: | :---: |
-| Provider & agent agnostic (Claude, Gemini, OpenCode) | No | Partial | Yes | **Yes (MCP + Hooks + CLI)** |
+| Provider & agent agnostic (Claude, Gemini, OpenCode, Antigravity) | No | Partial | Yes | **Yes (MCP + Hooks + CLI)** |
 | 100% Local-first & zero mandatory cloud | Partial | No | Yes | **Yes (SQLite + Markdown)** |
 | Physical `work` vs `personal` DB & egress isolation | Weak | Manual | Weak | **Strict (`*profile.Handle`)** |
 | Zero `git status` pollution in project repos | No | Yes | No | **Yes (External overrides)** |
@@ -36,7 +36,7 @@
 
 ```mermaid
 flowchart TD
-    Agents["AI Agents (Claude Code · Gemini CLI · OpenCode · Any MCP Client)"]
+    Agents["AI Agents (Claude Code · Gemini CLI · OpenCode · Antigravity · Any MCP Client)"]
     Adapters["MCP Server (stdio) · Fast-Path Lifecycle Hooks · CLI Fallback"]
     Core["bbstack Core (Zero-CGO Go Binary)"]
     DLP["Local DLP & Egress Policy Guard"]
@@ -78,7 +78,7 @@ bbstack init --work-path "~/work/**" --personal-path "~/personal/**"
 # Verify isolation, schemas, and security invariants
 bbstack doctor
 
-# Idempotently configure MCP + lifecycle hooks for Claude Code, Gemini CLI, and OpenCode
+# Idempotently configure MCP + lifecycle hooks for Claude Code, Gemini CLI, OpenCode, and Antigravity
 bbstack setup all
 ```
 

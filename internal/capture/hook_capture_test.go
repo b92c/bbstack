@@ -328,6 +328,20 @@ func TestHandleHook_ChildRepoAttributionAndScratchFiltering(t *testing.T) {
 		t.Fatalf("scratch edit hook: %v", err)
 	}
 
+	// 2b. edit_file targeting an unmatched directory outside the profile must also be ignored
+	outsideFile := filepath.Join(t.TempDir(), "outside.md")
+	outsidePayload, _ := json.Marshal(map[string]any{
+		"conversationId": "sess-parent-1",
+		"workspacePaths": []string{wsDir},
+		"toolCall": map[string]any{
+			"name": "edit_file",
+			"args": map[string]any{"Path": outsideFile, "Target": "a", "Replacement": "b"},
+		},
+	})
+	if err := HandleHook(ctx, "antigravity", "post-tool", outsidePayload); err != nil {
+		t.Fatalf("outside edit hook: %v", err)
+	}
+
 	// 3. edit_file inside child Git repo must attribute to childDir, record clean summary & files_json, and backfill git_head_before
 	editPayload, _ := json.Marshal(map[string]any{
 		"conversationId": "sess-parent-1",
