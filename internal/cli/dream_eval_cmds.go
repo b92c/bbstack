@@ -3,12 +3,16 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"sort"
+	"strings"
 
 	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/dream"
 	"github.com/b92c/bbstack/internal/embeddings"
 	"github.com/b92c/bbstack/internal/evals"
 	"github.com/b92c/bbstack/internal/retrieval"
+	"github.com/b92c/bbstack/internal/storage"
 	"github.com/b92c/bbstack/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -25,7 +29,8 @@ func newDreamCmd() *cobra.Command {
 	}
 
 	var profileName string
-	var dryRun, nowFlag bool
+	var dryRun, nowFlag, drainAll bool
+	var batchSize int
 	runCmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run Dream System consolidation for a profile",
@@ -48,20 +53,26 @@ func newDreamCmd() *cobra.Command {
 			eng := retrieval.NewEngine(embeddings.NewLazyLocalEmbedder(h.Config().Context.EmbeddingModel, paths.ModelsCacheDir()))
 			defer eng.Close()
 
-			summary, err := dream.RunConsolidation(cmd.Context(), h, eng, nil, dryRun)
-			if err != nil {
-				return err
+			summary, runErr := dream.RunConsolidationWithOptions(cmd.Context(), h, eng, nil, dream.RunOptions{
+				DryRun:    dryRun,
+				BatchSize: batchSize,
+				All:       drainAll,
+			})
+			if summary.SessionsIngested > 0 || runErr == nil {
+				b, _ := json.MarshalIndent(summary, "", "  ")
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(b))
 			}
-			b, _ := json.MarshalIndent(summary, "", "  ")
-			fmt.Println(string(b))
 			_ = nowFlag
-			return nil
+			return runErr
 		},
 	}
 	runCmd.Flags().StringVar(&profileName, "profile", "", "Profile name")
 	runCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview without mutating DB")
 	runCmd.Flags().BoolVar(&nowFlag, "now", true, "Run immediately")
+	runCmd.Flags().BoolVar(&drainAll, "all", false, "Drain all pending sessions in batches while respecting cost caps")
+	runCmd.Flags().IntVar(&batchSize, "batch-size", 5, "Pending sessions per LLM consolidation batch")
 
+	var allRepos bool
 	reviewCmd := &cobra.Command{
 		Use:   "review",
 		Short: "Interactively review and approve staged skill promotion diffs",
@@ -71,7 +82,12 @@ func newDreamCmd() *cobra.Command {
 				return err
 			}
 			defer func() { _ = st.Close() }()
-			props, err := dream.LoadPendingProposals(cmd.Context(), st, id.RepoID)
+			var props []dream.PromotionProposal
+			if allRepos {
+				props, err = dream.LoadAllPendingProposals(cmd.Context(), st)
+			} else {
+				props, err = dream.LoadPendingProposals(cmd.Context(), st, id.RepoID)
+			}
 			if err != nil {
 				return err
 			}
@@ -79,6 +95,7 @@ func newDreamCmd() *cobra.Command {
 		},
 	}
 	reviewCmd.Flags().StringVar(&profileName, "profile", "", "Profile name")
+	reviewCmd.Flags().BoolVar(&allRepos, "all-repos", false, "Review pending proposals across all repositories in the profile")
 
 	reportCmd := &cobra.Command{
 		Use:   "report",
@@ -95,7 +112,7 @@ func newDreamCmd() *cobra.Command {
 			}
 			clean := dlp.SanitizeTerminalLine
 			for _, r := range runs {
-				fmt.Printf("%s | %s | %-9s | %-12s | sess=%d +%d ~%d | $%.4f\n",
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s | %s | %-9s | %-12s | sess=%d +%d ~%d | $%.4f\n",
 					clean(r.RunID), clean(r.StartedAt), clean(r.Status), clean(r.ProviderUsed),
 					r.SessionsIngested, r.LearningsCreated, r.LearningsMerged, r.EstimatedCostUSD)
 			}
@@ -104,7 +121,71 @@ func newDreamCmd() *cobra.Command {
 	}
 	reportCmd.Flags().StringVar(&profileName, "profile", "", "Profile name")
 
-	cmd.AddCommand(runCmd, reviewCmd, reportCmd)
+	var statusJSON bool
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show Dream System backlog, learning lifecycle counts, pending proposals, and provider readiness",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			h, _, err := resolveHandleForCLI(cmd.Context(), ".", profileName)
+			if err != nil {
+				return err
+			}
+			if h.IsQuarantined() {
+				return fmt.Errorf("cannot inspect dream status on quarantined profile (%s)", h.Reason())
+			}
+
+			var st *storage.Store
+			if linfo, statErr := os.Lstat(h.DBPath()); statErr == nil {
+				if linfo.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("database path %q must not be a symlink", h.DBPath())
+				}
+				st, err = storage.Open(h)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = st.Close() }()
+			} else if !os.IsNotExist(statErr) {
+				return statErr
+			}
+
+			status, err := dream.GetDreamStatus(cmd.Context(), h, st)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if statusJSON {
+				b, _ := json.MarshalIndent(status, "", "  ")
+				_, _ = fmt.Fprintln(out, string(b))
+				return nil
+			}
+			clean := dlp.SanitizeTerminalLine
+			_, _ = fmt.Fprintf(out, "Profile:   %s\n", clean(status.Profile))
+			_, _ = fmt.Fprintf(out, "Provider:  ready=%v (%s)\n", status.ProviderReady, clean(status.ProviderDetail))
+			_, _ = fmt.Fprintf(out, "Sessions:  pending=%d processed=%d\n", status.PendingSessions, status.ProcessedSessions)
+			_, _ = fmt.Fprintf(out, "Proposals: pending=%d\n", status.PendingProposals)
+			_, _ = fmt.Fprintf(out, "Budget:    daily=$%.4f/$%.2f  monthly=$%.4f/$%.2f\n",
+				status.DailyCostUSD, status.DailyCapUSD, status.MonthlyCostUSD, status.MonthlyCapUSD)
+			if len(status.LearningsByStatus) == 0 {
+				_, _ = fmt.Fprintln(out, "Learnings: none")
+			} else {
+				keys := make([]string, 0, len(status.LearningsByStatus))
+				for k := range status.LearningsByStatus {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				parts := make([]string, 0, len(keys))
+				for _, k := range keys {
+					parts = append(parts, fmt.Sprintf("%s=%d", clean(k), status.LearningsByStatus[k]))
+				}
+				_, _ = fmt.Fprintf(out, "Learnings: %s\n", strings.Join(parts, " "))
+			}
+			return nil
+		},
+	}
+	statusCmd.Flags().StringVar(&profileName, "profile", "", "Profile name")
+	statusCmd.Flags().BoolVar(&statusJSON, "json", false, "Output JSON")
+
+	cmd.AddCommand(runCmd, reviewCmd, reportCmd, statusCmd)
 	return cmd
 }
 

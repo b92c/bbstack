@@ -593,6 +593,44 @@ func (s *Store) AddEvidence(ctx context.Context, learningID, sessionID, eventID,
 	})
 }
 
+// EvidenceStats summarizes session-joined evidence metrics for a learning.
+type EvidenceStats struct {
+	DistinctSessions int
+	DistinctDays     int
+	PositiveEvidence int
+	NegativeEvidence int
+}
+
+// GetLearningEvidenceStats computes distinct positive-weight sessions and distinct days
+// (joined with sessions.started_at so historical sessions are not collapsed onto ingestion day).
+func (s *Store) GetLearningEvidenceStats(ctx context.Context, learningID string) (EvidenceStats, error) {
+	var stats EvidenceStats
+	err := s.readerDB.QueryRowContext(ctx, `
+		SELECT
+			COUNT(DISTINCT CASE WHEN le.session_id IS NOT NULL AND le.session_id != '' AND le.weight > 0 THEN le.session_id END),
+			COUNT(DISTINCT CASE WHEN le.session_id IS NOT NULL AND le.session_id != '' AND le.weight > 0 THEN substr(COALESCE(NULLIF(s.started_at, ''), le.created_at), 1, 10) END),
+			COALESCE(SUM(CASE WHEN le.weight > 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN le.weight < 0 THEN 1 ELSE 0 END), 0)
+		FROM learning_evidence le
+		LEFT JOIN sessions s ON s.session_id = le.session_id
+		WHERE le.learning_id = ?
+	`, learningID).Scan(&stats.DistinctSessions, &stats.DistinctDays, &stats.PositiveEvidence, &stats.NegativeEvidence)
+	return stats, err
+}
+
+// UpdateLearningConfidenceAndStatus updates a learning's confidence and lifecycle status.
+func (s *Store) UpdateLearningConfidenceAndStatus(ctx context.Context, learningID string, confidence float64, status string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE learnings
+			SET confidence = ?, status = ?, updated_at = ?
+			WHERE learning_id = ?
+		`, confidence, status, now, learningID)
+		return err
+	})
+}
+
 func newID(prefix, seed string) string {
 	sum := sha256.Sum256([]byte(seed + "|" + time.Now().UTC().Format(time.RFC3339Nano)))
 	return prefix + "-" + hex.EncodeToString(sum[:6])

@@ -1,6 +1,8 @@
 package adapters
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -117,7 +119,10 @@ func setupClaude(home, bin string, mcpArgs []string) ([]string, error) {
 		if err := upsertClaudeHook(hooks, "PostToolUse", qBin+" hook claude post-tool"); err != nil {
 			return err
 		}
-		return upsertClaudeHook(hooks, "Stop", qBin+" hook claude stop")
+		if err := upsertClaudeHook(hooks, "Stop", qBin+" hook claude stop"); err != nil {
+			return err
+		}
+		return upsertClaudeHook(hooks, "SessionEnd", qBin+" hook claude session-end")
 	}); err != nil {
 		return nil, err
 	}
@@ -197,53 +202,82 @@ func upsertGeminiHook(hooks map[string]any, eventName, hookName, command string)
 			return fmt.Errorf("expected array for hooks.%s, got %T", eventName, existing)
 		}
 	}
+
+	updated := false
+	cleaned := make([]any, 0, len(rawList)+1)
 	for _, entry := range rawList {
 		m, ok := entry.(map[string]any)
 		if !ok {
+			cleaned = append(cleaned, entry)
 			continue
 		}
 		if inner, ok := m["hooks"].([]any); ok {
+			keptInner := make([]any, 0, len(inner))
 			for _, ih := range inner {
-				if ihm, ok := ih.(map[string]any); ok {
-					name, _ := ihm["name"].(string)
-					cmd, _ := ihm["command"].(string)
-					if name == hookName || cmd == command || isBBStackHookCmd(cmd, "gemini") {
+				ihm, ok := ih.(map[string]any)
+				if !ok {
+					keptInner = append(keptInner, ih)
+					continue
+				}
+				name, _ := ihm["name"].(string)
+				cmd, _ := ihm["command"].(string)
+				if name == hookName || cmd == command || isBBStackHookCmd(cmd, "gemini") {
+					if !updated {
 						ihm["name"] = hookName
 						ihm["type"] = "command"
 						ihm["command"] = command
-						return nil
+						updated = true
+						keptInner = append(keptInner, ihm)
 					}
+					continue
 				}
+				keptInner = append(keptInner, ih)
 			}
+			if len(keptInner) > 0 {
+				m["hooks"] = keptInner
+				cleaned = append(cleaned, m)
+			}
+			continue
 		}
+
 		name, _ := m["name"].(string)
 		cmd, _ := m["command"].(string)
 		if name == hookName || cmd == command || isBBStackHookCmd(cmd, "gemini") {
-			delete(m, "name")
-			delete(m, "type")
-			delete(m, "command")
-			m["matcher"] = "*"
-			m["hooks"] = []any{
+			if !updated {
+				delete(m, "name")
+				delete(m, "type")
+				delete(m, "command")
+				if matcher, _ := m["matcher"].(string); matcher == "" {
+					m["matcher"] = "*"
+				}
+				m["hooks"] = []any{
+					map[string]any{
+						"name":    hookName,
+						"type":    "command",
+						"command": command,
+					},
+				}
+				updated = true
+				cleaned = append(cleaned, m)
+			}
+			continue
+		}
+		cleaned = append(cleaned, entry)
+	}
+
+	if !updated {
+		cleaned = append(cleaned, map[string]any{
+			"matcher": "*",
+			"hooks": []any{
 				map[string]any{
 					"name":    hookName,
 					"type":    "command",
 					"command": command,
 				},
-			}
-			return nil
-		}
-	}
-	rawList = append(rawList, map[string]any{
-		"matcher": "*",
-		"hooks": []any{
-			map[string]any{
-				"name":    hookName,
-				"type":    "command",
-				"command": command,
 			},
-		},
-	})
-	hooks[eventName] = rawList
+		})
+	}
+	hooks[eventName] = cleaned
 	return nil
 }
 
@@ -276,7 +310,225 @@ func setupOpenCode(home, bin string, mcpArgs []string) ([]string, error) {
 	}); err != nil {
 		return nil, err
 	}
-	return []string{cfgFile}, nil
+
+	pluginDir := filepath.Join(home, ".config", "opencode", "plugin")
+	pluginFile := filepath.Join(pluginDir, "bbstack.js")
+	pluginContent, err := renderOpenCodePluginJS(bin)
+	if err != nil {
+		return nil, err
+	}
+	if err := installPluginFileAtomic(pluginDir, pluginFile, pluginContent); err != nil {
+		return nil, err
+	}
+	return []string{cfgFile, pluginFile}, nil
+}
+
+func renderOpenCodePluginJS(bin string) ([]byte, error) {
+	quotedBin, err := json.Marshal(bin)
+	if err != nil {
+		return nil, fmt.Errorf("encode binary path: %w", err)
+	}
+	src := fmt.Sprintf(`// bbstack.js — OpenCode V2 lifecycle plugin for bbstack.
+// Captures session-start, post-tool, and stop/error events asynchronously
+// without blocking OpenCode.
+import { spawn, spawnSync } from "node:child_process"
+
+const BBSTACK_BIN = %s
+const HOOK_TIMEOUT_MS = 2000
+
+function invokeHook(hookEvent, payload, onClose) {
+  try {
+    const child = spawn(BBSTACK_BIN, ["hook", "opencode", hookEvent], {
+      stdio: ["pipe", "ignore", "ignore"],
+      detached: false,
+    })
+    const timer = setTimeout(() => {
+      try { child.kill() } catch {}
+    }, HOOK_TIMEOUT_MS)
+    if (typeof timer.unref === "function") timer.unref()
+    child.on("error", () => {
+      clearTimeout(timer)
+    })
+    child.on("close", () => {
+      clearTimeout(timer)
+      if (typeof onClose === "function") {
+        try { onClose() } catch {}
+      }
+    })
+    if (child.stdin) {
+      child.stdin.on("error", () => {})
+      child.stdin.end(JSON.stringify(payload))
+    }
+    if (typeof child.unref === "function") child.unref()
+  } catch {}
+}
+
+export default {
+  id: "bbstack",
+  async setup(ctx) {
+    const baseDir = (ctx && ctx.location && ctx.location.directory) || process.cwd()
+    const seenSessions = new Set()
+    const activeSessions = new Set()
+
+    try {
+      await ctx.session.hook("prompt", async (event) => {
+        try {
+          const sid = (event && (event.sessionID || event.sessionId || event.id)) || ""
+          const directory = (event && event.directory) || baseDir
+          if (!sid) return
+          if (!activeSessions.has(sid)) {
+            if (activeSessions.size >= 1000) {
+              const oldestActive = activeSessions.values().next().value
+              activeSessions.delete(oldestActive)
+            }
+            activeSessions.add(sid)
+          }
+          if (seenSessions.has(sid)) return
+          if (seenSessions.size >= 1000) {
+            const oldest = seenSessions.values().next().value
+            seenSessions.delete(oldest)
+          }
+          seenSessions.add(sid)
+          invokeHook("session-start", { session_id: sid, directory })
+        } catch {}
+      })
+    } catch {}
+
+    try {
+      await ctx.tool.hook("execute.after", async (event) => {
+        try {
+          const sid = (event && (event.sessionID || event.sessionId)) || ""
+          const directory = (event && event.directory) || baseDir
+          const toolName = (event && (event.tool || event.toolName)) || ""
+          const toolInput = (event && (event.args ?? event.input ?? {})) ?? {}
+          const errText = event && event.error ? String(event.error) : ""
+          invokeHook("post-tool", {
+            session_id: sid,
+            directory,
+            tool_name: toolName,
+            tool_input: toolInput,
+            error: errText,
+          })
+        } catch {}
+      })
+    } catch {}
+
+    const controller = new AbortController()
+    try {
+      if (ctx && ctx.event && typeof ctx.event.subscribe === "function") {
+        void (async () => {
+          try {
+            for await (const ev of ctx.event.subscribe({ signal: controller.signal })) {
+              try {
+                const t = ev && ev.type
+                const p = (ev && ev.properties) || {}
+                const info = p.info || {}
+                const sid = p.sessionID || info.sessionID || info.id || ""
+                const directory = p.directory || info.directory || baseDir
+                if (t === "session.idle" || t === "session.error") {
+                  if (sid) {
+                    invokeHook("stop", { session_id: sid, directory }, () => {
+                      activeSessions.delete(sid)
+                    })
+                  }
+                } else if (t === "session.deleted") {
+                  if (sid) {
+                    seenSessions.delete(sid)
+                    activeSessions.delete(sid)
+                  }
+                }
+              } catch {}
+            }
+          } catch {}
+        })()
+      }
+    } catch {}
+
+    return () => {
+      try { controller.abort() } catch {}
+      for (const sid of activeSessions) {
+        try {
+          spawnSync(BBSTACK_BIN, ["hook", "opencode", "stop"], {
+            input: JSON.stringify({ session_id: sid, directory: baseDir }),
+            timeout: HOOK_TIMEOUT_MS,
+            stdio: ["pipe", "ignore", "ignore"],
+          })
+        } catch {}
+      }
+      activeSessions.clear()
+    }
+  },
+}
+`, string(quotedBin))
+	return []byte(src), nil
+}
+
+func installPluginFileAtomic(pluginDir, pluginFile string, content []byte) error {
+	if info, err := os.Lstat(pluginDir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to install plugin into symlink directory %s", pluginDir)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("plugin path %s exists and is not a directory", pluginDir)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		return err
+	}
+
+	if info, err := os.Lstat(pluginFile); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symlink %s", pluginFile)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("plugin file %s is a directory", pluginFile)
+		}
+		existing, rErr := os.ReadFile(pluginFile)
+		if rErr != nil {
+			return rErr
+		}
+		if bytes.Equal(existing, content) {
+			return nil
+		}
+		bakPath := pluginFile + ".bbstack.bak"
+		if f, bErr := os.OpenFile(bakPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); bErr == nil {
+			_, wErr := f.Write(existing)
+			cErr := f.Close()
+			if wErr != nil {
+				return fmt.Errorf("write backup %s: %w", bakPath, wErr)
+			}
+			if cErr != nil {
+				return fmt.Errorf("close backup %s: %w", bakPath, cErr)
+			}
+		} else if !os.IsExist(bErr) {
+			return fmt.Errorf("create backup %s: %w", bakPath, bErr)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(pluginDir, ".tmp-bbstack-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		_ = os.Remove(tmpName)
+	}()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, pluginFile)
 }
 
 func setupAntigravity(home, bin string, mcpArgs []string) ([]string, error) {

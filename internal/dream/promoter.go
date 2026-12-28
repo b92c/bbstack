@@ -4,15 +4,41 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/skills"
 	"github.com/b92c/bbstack/internal/storage"
 )
+
+const defaultCodeReviewSkillTemplate = `---
+schema_version: 2
+id: code-review
+name: Engineering Code Review
+priority: 85
+roles: [code-review]
+match:
+  intents: ["review", "pr", "diff", "refactor"]
+budget:
+  summary_max_tokens: 150
+  full_max_tokens: 1000
+---
+
+<!-- L1: SUMMARY -->
+- Prioritize correctness, edge-case guards, concurrency safety, and clear error propagation.
+- Flag duplicated logic, silent error swallowing, and missing tests for failure paths.
+
+<!-- L2: FULL -->
+## Code Review Checklist
+1. Correctness and invariants first; style second.
+2. Check boundary conditions, nil/empty inputs, timeouts, and resource cleanup.
+3. Verify security: injection, path traversal, secret exposure, and authz checks.
+`
 
 type PromotionProposal struct {
 	ProposalID      string `json:"proposal_id"`
@@ -28,11 +54,28 @@ func StagePromotionProposals(ctx context.Context, h *profile.Handle, st *storage
 	if h == nil || h.IsQuarantined() {
 		return 0, fmt.Errorf("promotion staging refused: profile is quarantined")
 	}
+
+	weekAgo := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	var recentCount int
+	if err := st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM promotion_proposals WHERE created_at >= ?`, weekAgo).Scan(&recentCount); err != nil {
+		return 0, err
+	}
+	remainingCap := 5 - recentCount
+	if remainingCap <= 0 {
+		return 0, nil
+	}
+
 	rows, err := st.Reader().QueryContext(ctx, `
-		SELECT learning_id, kind, title, content, score, confidence
-		FROM learnings
-		WHERE status = 'verified' AND score >= 85.0 AND confidence >= 0.75 AND negative_evidence = 0
-		LIMIT 5
+		SELECT l.learning_id, l.kind, l.title, l.content, l.score, l.confidence
+		FROM learnings l
+		WHERE l.status IN ('verified', 'promotion_pending')
+		  AND l.score >= 85.0
+		  AND l.confidence >= 0.75
+		  AND l.negative_evidence = 0
+		  AND NOT EXISTS (
+		      SELECT 1 FROM promotion_proposals p WHERE p.learning_id = l.learning_id
+		  )
+		ORDER BY l.score DESC, l.updated_at DESC
 	`)
 	if err != nil {
 		return 0, err
@@ -45,15 +88,13 @@ func StagePromotionProposals(ctx context.Context, h *profile.Handle, st *storage
 	}
 	var cands []candidate
 	for rows.Next() {
+		if len(cands) >= remainingCap {
+			break
+		}
 		var c candidate
 		if err := rows.Scan(&c.id, &c.kind, &c.title, &c.content, &c.score, &c.conf); err == nil {
-			var distinctSessions, distinctDays int
-			_ = st.Reader().QueryRowContext(ctx, `
-				SELECT COUNT(DISTINCT session_id), COUNT(DISTINCT substr(created_at, 1, 10))
-				FROM learning_evidence
-				WHERE learning_id = ? AND session_id IS NOT NULL AND session_id != '' AND weight > 0
-			`, c.id).Scan(&distinctSessions, &distinctDays)
-			if distinctSessions >= 3 && distinctDays >= 2 {
+			stats, sErr := st.GetLearningEvidenceStats(ctx, c.id)
+			if sErr == nil && stats.DistinctSessions >= 3 && stats.DistinctDays >= 2 {
 				cands = append(cands, c)
 			}
 		}
@@ -66,6 +107,10 @@ func StagePromotionProposals(ctx context.Context, h *profile.Handle, st *storage
 	}
 
 	targetSkill := filepath.Join(h.Paths().ProfileSkillsDir(h.Name()), "code-review", "SKILL.md")
+	if err := bootstrapProfileCodeReviewSkill(h, targetSkill); err != nil {
+		return 0, err
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	staged := 0
 
@@ -95,6 +140,34 @@ func StagePromotionProposals(ctx context.Context, h *profile.Handle, st *storage
 		return nil
 	})
 	return staged, nil
+}
+
+func bootstrapProfileCodeReviewSkill(h *profile.Handle, targetSkill string) error {
+	if err := os.MkdirAll(filepath.Dir(targetSkill), 0o700); err != nil {
+		return err
+	}
+	realTarget, err := validateSkillTargetPath(h, targetSkill)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(realTarget); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	content := []byte(defaultCodeReviewSkillTemplate)
+	globalSkill := filepath.Join(h.Paths().SkillsDir(), "code-review", "SKILL.md")
+	if f, _, openErr := dlp.OpenRegularNoFollow(globalSkill); openErr == nil {
+		raw, readErr := io.ReadAll(io.LimitReader(f, 256<<10))
+		_ = f.Close()
+		if readErr == nil {
+			if sk, parseErr := skills.ParseAndValidate(realTarget, raw, "profile"); parseErr == nil && !sk.Meta.Locked {
+				content = raw
+			}
+		}
+	}
+	return writeAtomicFile(realTarget, content)
 }
 
 // ApplyPromotion validates target path containment and the patched SKILL.md in memory before atomic write (Guardrail 9).

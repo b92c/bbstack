@@ -30,15 +30,16 @@ var builtinRules = []Rule{
 	{Name: "STRIPE_KEY", Pattern: regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b`)},
 	{Name: "JWT_TOKEN", Pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)},
 	{Name: "PEM_PRIVATE_KEY", Pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)},
-	{Name: "DB_CONN_PASSWORD", Pattern: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?)://[^:\s/@]+:[^@\s"']+@[^\s"']+`)},
+	{Name: "DB_CONN_PASSWORD", Pattern: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?)://[^:\s/@]+:[^/@\s"']+@[^\s"']+`)},
 	{Name: "BEARER_TOKEN", Pattern: regexp.MustCompile(`(?i)\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{20,}|Basic\s+[A-Za-z0-9+/=]{8,})`)},
 	{Name: "GENERIC_SECRET_ASSIGN", Pattern: regexp.MustCompile(`(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?([A-Za-z0-9._~+/=-]{12,})(?:\\?['"])?`)},
 }
 
 var (
-	uuidRe    = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	bareHexRe = regexp.MustCompile(`(?i)^[0-9a-f]{40,64}$`)
-	assignRe  = regexp.MustCompile(`(?i)\b(?:token|secret|password|api_key|bearer|key)(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?([^\s'"\\]{16,})(?:\\?['"])?`)
+	uuidRe     = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	bareHexRe  = regexp.MustCompile(`(?i)^[0-9a-f]{40,64}$`)
+	funcCallRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*\([^)]*\)$`)
+	assignRe   = regexp.MustCompile(`(?i)\b(?:token|secret|password|api_key|bearer|key)(?:\\?['"])?\s*[:=]\s*(?:\\?['"])?([^\s'"\\]{16,})(?:\\?['"])?`)
 )
 
 type RedactResult struct {
@@ -94,6 +95,17 @@ func (r *Redactor) Sanitize(input string) RedactResult {
 
 	applyRules := func(rules []Rule) {
 		for _, rule := range rules {
+			if rule.Name == "GENERIC_SECRET_ASSIGN" {
+				out = rule.Pattern.ReplaceAllStringFunc(out, func(m string) string {
+					sub := rule.Pattern.FindStringSubmatch(m)
+					if len(sub) >= 2 && isBenignCodeReference(sub[1]) {
+						return m
+					}
+					record(rule.Name)
+					return "[REDACTED:" + rule.Name + "]"
+				})
+				continue
+			}
 			if rule.Pattern.MatchString(out) {
 				record(rule.Name)
 				out = rule.Pattern.ReplaceAllString(out, "[REDACTED:"+rule.Name+"]")
@@ -104,14 +116,14 @@ func (r *Redactor) Sanitize(input string) RedactResult {
 	applyRules(r.customRules)
 	applyRules(builtinRules)
 
-	// Shannon entropy check ONLY on explicit secret-assignment contexts, never on bare UUIDs or git SHAs.
+	// Shannon entropy check ONLY on explicit secret-assignment contexts, never on bare UUIDs, git SHAs, or code references.
 	out = assignRe.ReplaceAllStringFunc(out, func(m string) string {
 		sub := assignRe.FindStringSubmatch(m)
 		if len(sub) < 2 {
 			return m
 		}
 		val := sub[1]
-		if strings.HasPrefix(val, "[REDACTED:") || uuidRe.MatchString(val) || bareHexRe.MatchString(val) {
+		if strings.HasPrefix(val, "[REDACTED:") || uuidRe.MatchString(val) || bareHexRe.MatchString(val) || isBenignCodeReference(val) || funcCallRe.MatchString(val) {
 			return m
 		}
 		if shannonEntropy(val) >= 3.8 {
@@ -151,6 +163,25 @@ func (r *Redactor) writeAudit(rules []string, raw string) {
 	}
 	defer func() { _ = f.Close() }()
 	_, _ = f.Write(append(b, '\n'))
+}
+
+func isBenignCodeReference(val string) bool {
+	lower := strings.ToLower(val)
+	for _, prefix := range []string{
+		"[redacted:",
+		"process.env.",
+		"import.meta.env.",
+		"os.getenv",
+		"env:",
+		"keychain:",
+		"http://",
+		"https://",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func shannonEntropy(s string) float64 {

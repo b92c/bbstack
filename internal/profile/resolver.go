@@ -39,6 +39,18 @@ func (r *Resolver) ResolveAuto(id repo.Identity) (*Handle, error) {
 	return r.resolveInternal("", id)
 }
 
+// ResolveLockedProfile returns a non-quarantined *Handle for an explicitly configured
+// profile name without requiring a repo path match (used for async MCP store pre-warming
+// when the server process cwd may sit outside match.paths).
+// Per-request tool calls still enforce strict repo isolation via ResolveAuto.
+func (r *Resolver) ResolveLockedProfile(profileName string) (*Handle, error) {
+	cfg, ok := r.configs[profileName]
+	if !ok {
+		return nil, fmt.Errorf("unknown profile %q", profileName)
+	}
+	return &Handle{name: profileName, cfg: cfg, paths: r.paths, reason: "locked_profile"}, nil
+}
+
 // Resolve determines the active profile deterministically:
 // 1. explicitProfile (flag or BBSTACK_PROFILE)
 // 2. git_remotes match
