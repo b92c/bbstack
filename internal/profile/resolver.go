@@ -63,11 +63,31 @@ func (r *Resolver) Resolve(explicitProfile string, id repo.Identity) (*Handle, e
 	return r.resolveInternal(explicitProfile, id)
 }
 
+func (r *Resolver) matchingStrictProfiles(realRoot string) []string {
+	var out []string
+	for _, name := range r.global.Profiles {
+		cfg := r.configs[name]
+		if cfg.Isolation == "strict" && len(cfg.Match.Paths) > 0 && matchesAnyPath(cfg.Match.Paths, realRoot) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func (r *Resolver) resolveInternal(explicitProfile string, id repo.Identity) (*Handle, error) {
+	realRoot := resolveRealPath(id.RootPath)
+	strictOwners := r.matchingStrictProfiles(realRoot)
+
 	if explicitProfile != "" {
 		cfg, ok := r.configs[explicitProfile]
 		if !ok {
 			return nil, fmt.Errorf("unknown profile %q", explicitProfile)
+		}
+		if len(strictOwners) > 1 {
+			return r.quarantineHandle(fmt.Sprintf("explicit profile %q rejected: ambiguous strict path match %v", explicitProfile, strictOwners)), nil
+		}
+		if len(strictOwners) == 1 && strictOwners[0] != explicitProfile {
+			return r.quarantineHandle(fmt.Sprintf("explicit profile %q rejected: repo %q resides inside strict profile %q", explicitProfile, id.DisplayName, strictOwners[0])), nil
 		}
 		if cfg.Isolation == "strict" && (len(cfg.Match.Paths) > 0 || len(cfg.Match.GitRemotes) > 0) {
 			if !matchesStrictProfile(cfg, id) {
@@ -76,8 +96,6 @@ func (r *Resolver) resolveInternal(explicitProfile string, id repo.Identity) (*H
 		}
 		return &Handle{name: explicitProfile, cfg: cfg, paths: r.paths, reason: "explicit"}, nil
 	}
-
-	realRoot := resolveRealPath(id.RootPath)
 
 	// 2. Match by git remote
 	if id.CanonicalRemote != "" {
@@ -105,6 +123,12 @@ func (r *Resolver) resolveInternal(explicitProfile string, id repo.Identity) (*H
 		}
 		if len(matched) == 1 {
 			name := matched[0]
+			if len(strictOwners) > 1 {
+				return r.quarantineHandle(fmt.Sprintf("git_remote match %q conflicts with ambiguous strict paths %v", name, strictOwners)), nil
+			}
+			if len(strictOwners) == 1 && strictOwners[0] != name {
+				return r.quarantineHandle(fmt.Sprintf("git_remote match %q conflicts with strict profile path %q", name, strictOwners[0])), nil
+			}
 			return &Handle{name: name, cfg: r.configs[name], paths: r.paths, reason: "git_remote"}, nil
 		}
 		if len(matched) > 1 {

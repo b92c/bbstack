@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -102,6 +103,52 @@ func OpenRegularNoFollow(path string) (*os.File, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("path %q changed concurrently during open", path)
 	}
 	return f, finfo, nil
+}
+
+// AppendLineNoFollow safely appends a single JSONL/log line to path without following symlinks.
+func AppendLineNoFollow(path string, line []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return fmt.Errorf("audit directory %q must be a real non-symlink directory", dir)
+	}
+	if linfo, err := os.Lstat(path); err == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			return fmt.Errorf("audit log %q must be a regular non-symlink file", path)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_WRONLY|syscall.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	if f == nil {
+		_ = syscall.Close(fd)
+		return fmt.Errorf("failed to wrap file descriptor for %q", path)
+	}
+	defer func() { _ = f.Close() }()
+
+	finfo, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !finfo.Mode().IsRegular() {
+		return fmt.Errorf("audit log %q must be a regular file", path)
+	}
+	buf := make([]byte, len(line)+1)
+	copy(buf, line)
+	buf[len(line)] = '\n'
+	_, err = f.Write(buf)
+	return err
 }
 
 // ReadBoundedTailLines safely opens path without following symlinks, reads at most the trailing

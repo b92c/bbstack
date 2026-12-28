@@ -180,7 +180,8 @@ func renderRootHelp(root *cobra.Command, out io.Writer, color bool) string {
 	// 5. Flags
 	sb.WriteString(sectionStyle.Render("FLAGS"))
 	sb.WriteByte('\n')
-	fmt.Fprintf(&sb, "  %s\n\n", dimStyle.Render("-h, --help   help for bbstack"))
+	fmt.Fprintf(&sb, "  %s\n", dimStyle.Render("-h, --help      help for bbstack"))
+	fmt.Fprintf(&sb, "  %s\n\n", dimStyle.Render("-v, --version   version for bbstack"))
 
 	// 6. Quick start
 	sb.WriteString(sectionStyle.Render("QUICK START"))

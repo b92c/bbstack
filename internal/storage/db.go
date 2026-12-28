@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/url"
 	"os"
@@ -47,8 +48,27 @@ func Open(h *profile.Handle) (*Store, error) {
 	}
 
 	dbPath := h.DBPath()
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+	dbDir := filepath.Dir(dbPath)
+	if linfo, err := os.Lstat(dbDir); err == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("storage.Open refused: database directory %q must not be a symlink", dbDir)
+	}
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		return nil, err
+	}
+	if dirInfo, err := os.Lstat(dbDir); err != nil {
+		return nil, err
+	} else if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return nil, fmt.Errorf("storage.Open refused: database directory %q must be a real directory", dbDir)
+	}
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		linfo, err := os.Lstat(p)
+		if err == nil {
+			if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+				return nil, fmt.Errorf("storage.Open refused: %q must be a regular non-symlink file", p)
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
 	}
 
 	encrypted := h.Config().Encryption.Enabled
@@ -122,6 +142,11 @@ func Open(h *profile.Handle) (*Store, error) {
 	if err := runMigrations(writerDB, h.Paths().ProfileBackupsDir(h.Name()), dbPath); err != nil {
 		_ = writerDB.Close()
 		return nil, err
+	}
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if linfo, err := os.Lstat(p); err == nil && linfo.Mode()&os.ModeSymlink == 0 && linfo.Mode().IsRegular() {
+			_ = os.Chmod(p, 0o600)
+		}
 	}
 
 	readerDB, err := driver.Open(readerDSN, initConn(true))
@@ -223,23 +248,27 @@ func runMigrations(db *sql.DB, backupsDir, dbPath string) error {
 		return nil
 	}
 	// Create backup if DB already had data prior to migration (checkpoint WAL first so backup is consistent)
-	if info, err := os.Stat(dbPath); err == nil && info.Size() > 0 && current > 0 {
+	if info, err := os.Lstat(dbPath); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 0 && current > 0 {
 		_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 		_ = os.MkdirAll(backupsDir, 0o700)
-		if raw, err := os.ReadFile(dbPath); err == nil {
-			bakTarget := filepath.Join(backupsDir, fmt.Sprintf("memory-v%d-%d.db", current, time.Now().Unix()))
-			if tmp, err := os.CreateTemp(backupsDir, ".tmp-bak-*"); err == nil {
-				tmpName := tmp.Name()
-				if _, wErr := tmp.Write(raw); wErr == nil {
-					_ = tmp.Chmod(0o600)
-					if cErr := tmp.Close(); cErr == nil {
-						_ = os.Rename(tmpName, bakTarget)
+		if f, _, oErr := dlp.OpenRegularNoFollow(dbPath); oErr == nil {
+			raw, rErr := io.ReadAll(f)
+			_ = f.Close()
+			if rErr == nil {
+				bakTarget := filepath.Join(backupsDir, fmt.Sprintf("memory-v%d-%d.db", current, time.Now().Unix()))
+				if tmp, err := os.CreateTemp(backupsDir, ".tmp-bak-*"); err == nil {
+					tmpName := tmp.Name()
+					if _, wErr := tmp.Write(raw); wErr == nil {
+						_ = tmp.Chmod(0o600)
+						if cErr := tmp.Close(); cErr == nil {
+							_ = os.Rename(tmpName, bakTarget)
+						} else {
+							_ = os.Remove(tmpName)
+						}
 					} else {
+						_ = tmp.Close()
 						_ = os.Remove(tmpName)
 					}
-				} else {
-					_ = tmp.Close()
-					_ = os.Remove(tmpName)
 				}
 			}
 		}

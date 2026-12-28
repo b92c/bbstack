@@ -31,8 +31,10 @@ func newRootCmd(hooks AppHooks) *cobra.Command {
 	root := &cobra.Command{
 		Use:          "bbstack",
 		Short:        "Local-First Context & Memory Control Plane for AI Agents",
+		Version:      Version,
 		SilenceUsage: true,
 	}
+	root.SetVersionTemplate(fmt.Sprintf("bbstack {{.Version}} (commit=%s, cgo=false)\n", Commit))
 
 	root.AddCommand(
 		newVersionCmd(),

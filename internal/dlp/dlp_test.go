@@ -165,3 +165,39 @@ func TestReadBoundedTailLines_DiscardsTornFirstLineAndRejectsSymlink(t *testing.
 		t.Fatal("expected ReadBoundedTailLines to reject symlink")
 	}
 }
+
+func TestRedactor_HardenedPatternsAndSymlinkAuditGuard(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("clean"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	auditLink := filepath.Join(dir, "audit.log")
+	if err := os.Symlink(victim, auditLink); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRedactor("work", config.DLPConfig{Enabled: true, Mode: "redact_and_log"}, auditLink)
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"redis_no_user", "redis://:" + fixtureHex("redis", 16) + "@localhost:6379/0"},
+		{"pgp_private_block", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\n" + fixtureB64("pgp", 40) + "\n-----END " + "PGP PRIVATE KEY BLOCK-----"},
+		{"truncated_pem", "-----BEGIN " + "RSA PRIVATE KEY-----\n" + fixtureB64("trunc", 40)},
+		{"short_special_pw", `password="aB!1@cD#2$eF%3"`},
+	}
+	for _, tc := range cases {
+		res := r.Sanitize(tc.raw)
+		if len(res.RedactedRules) == 0 || strings.Contains(res.Text, tc.raw) {
+			t.Fatalf("%s was not redacted: rules=%v text=%q", tc.name, res.RedactedRules, res.Text)
+		}
+	}
+
+	// Verify symlinked audit.log was NOT appended to
+	gotVictim, _ := os.ReadFile(victim)
+	if string(gotVictim) != "clean" {
+		t.Fatalf("redactor wrote through symlinked audit.log: %q", gotVictim)
+	}
+}

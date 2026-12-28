@@ -167,10 +167,29 @@ func HandleHook(ctx context.Context, agent, event string, payload []byte) error 
 		fullSummary := ""
 		var eventFiles []string
 		targetPath := extractTargetPath(toolName, toolInput)
-		if isFileEditTool(toolName) && targetPath != "" && isAgentScratchPath(targetPath) {
-			return nil // Ignore agent scratch/artifact files
-		}
-		if !id.IsGit && targetPath != "" {
+		if isFileEditTool(toolName) && targetPath != "" {
+			if !filepath.IsAbs(targetPath) {
+				targetPath = filepath.Join(cwd, targetPath)
+			}
+			if isAgentScratchPath(targetPath) {
+				return nil // Ignore agent scratch/artifact files
+			}
+			probeDir := targetPath
+			if stInfo, sErr := os.Stat(probeDir); sErr != nil || !stInfo.IsDir() {
+				probeDir = filepath.Dir(probeDir)
+			}
+			targetID, tErr := repo.ResolveIdentity(ctx, probeDir)
+			if tErr != nil {
+				return nil
+			}
+			targetH, rErr := res.ResolveAuto(targetID)
+			if rErr != nil || targetH.IsQuarantined() || targetH.Name() != h.Name() {
+				return nil // Ignore edits outside the active profile (e.g. /tmp scratch or cross-profile paths)
+			}
+			if !id.IsGit && targetID.IsGit {
+				id = targetID
+			}
+		} else if !id.IsGit && targetPath != "" {
 			probeDir := targetPath
 			if stInfo, sErr := os.Stat(probeDir); sErr != nil || !stInfo.IsDir() {
 				probeDir = filepath.Dir(probeDir)
@@ -680,13 +699,13 @@ func extractTargetPath(toolName string, toolInput any) string {
 
 func isAgentScratchPath(p string) bool {
 	clean := filepath.Clean(p)
-	if strings.HasPrefix(clean, "/tmp/") || strings.HasPrefix(clean, "/private/tmp/") {
-		return true
-	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		geminiPrefix := filepath.Join(filepath.Clean(home), ".gemini") + string(filepath.Separator)
-		if strings.HasPrefix(clean, geminiPrefix) {
-			return true
+		cleanHome := filepath.Clean(home)
+		for _, sub := range []string{".gemini", ".claude", ".opencode", filepath.Join(".config", "opencode")} {
+			prefix := filepath.Join(cleanHome, sub) + string(filepath.Separator)
+			if strings.HasPrefix(clean, prefix) {
+				return true
+			}
 		}
 	}
 	return false

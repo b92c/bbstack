@@ -1,7 +1,8 @@
 .PHONY: build test lint bench clean size-check
 
 BINARY := bin/bbstack
-LDFLAGS := -s -w -X github.com/b92c/bbstack/internal/cli.Version=0.1.0-dev -X github.com/b92c/bbstack/internal/cli.Commit=$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.0-dev)
+LDFLAGS := -s -w -X github.com/b92c/bbstack/internal/cli.Version=$(VERSION) -X github.com/b92c/bbstack/internal/cli.Commit=$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 
 build:
 	@mkdir -p bin

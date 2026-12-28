@@ -38,6 +38,7 @@ type RunSummary struct {
 
 type sessionEvent struct {
 	EventID   string
+	Source    string
 	EventType string
 	Summary   string
 	FilesJSON string
@@ -292,7 +293,7 @@ func runConsolidationBatch(
 			validIDs[ev.EventID] = true
 			eventSession[ev.EventID] = s.SessionID
 			fmt.Fprintf(&evSB, "  <event id=%q type=%q at=%q files=%q>%s</event>\n",
-				ev.EventID, ev.EventType, ev.CreatedAt, sanEvFiles.Text, sanEvSummary.Text)
+				ev.EventID, ev.EventType, ev.CreatedAt, sanEvFiles.Text, escapePromptXML(sanEvSummary.Text))
 			if sanEvSummary.Text != "" {
 				searchTerms = append(searchTerms, sanEvSummary.Text)
 			}
@@ -336,7 +337,7 @@ func runConsolidationBatch(
 		fmt.Fprintf(&promptSB, "<git head_before=%q head_after=%q files_changed=%q />\n",
 			sanHeadBefore.Text, sanHeadAfter.Text, sanFiles.Text)
 		if commitsText != "" {
-			fmt.Fprintf(&promptSB, "<commits>\n%s\n</commits>\n", commitsText)
+			fmt.Fprintf(&promptSB, "<commits>\n%s\n</commits>\n", escapePromptXML(commitsText))
 		}
 		if evSB.Len() > 0 {
 			promptSB.WriteString("<events>\n")
@@ -344,7 +345,7 @@ func runConsolidationBatch(
 			promptSB.WriteString("</events>\n")
 		}
 		if summaryText != "" {
-			fmt.Fprintf(&promptSB, "<summary>\n%s\n</summary>\n", summaryText)
+			fmt.Fprintf(&promptSB, "<summary>\n%s\n</summary>\n", escapePromptXML(summaryText))
 		}
 		promptSB.WriteString("</session>\n")
 
@@ -386,7 +387,7 @@ func runConsolidationBatch(
 			promptSB.WriteString("<existing_neighbors>\n")
 			for _, n := range neighborList {
 				allowedTargets[n.id] = true
-				fmt.Fprintf(&promptSB, "- %s: %s (%s)\n", n.id, n.title, n.kind)
+				fmt.Fprintf(&promptSB, "- %s: %s (%s)\n", n.id, escapePromptXML(n.title), n.kind)
 			}
 			promptSB.WriteString("</existing_neighbors>\n")
 		}
@@ -661,7 +662,7 @@ func queryPendingSessionHeaders(ctx context.Context, st *storage.Store, limit in
 
 func loadSessionEvents(ctx context.Context, st *storage.Store, sessionID string) ([]sessionEvent, error) {
 	evRows, err := st.Reader().QueryContext(ctx, `
-		SELECT event_id, event_type, summary, COALESCE(files_json, '[]'), created_at
+		SELECT event_id, COALESCE(source, ''), event_type, summary, COALESCE(files_json, '[]'), created_at
 		FROM events
 		WHERE session_id = ?
 		ORDER BY created_at DESC
@@ -675,7 +676,7 @@ func loadSessionEvents(ctx context.Context, st *storage.Store, sessionID string)
 	var evs []sessionEvent
 	for evRows.Next() {
 		var ev sessionEvent
-		if err := evRows.Scan(&ev.EventID, &ev.EventType, &ev.Summary, &ev.FilesJSON, &ev.CreatedAt); err != nil {
+		if err := evRows.Scan(&ev.EventID, &ev.Source, &ev.EventType, &ev.Summary, &ev.FilesJSON, &ev.CreatedAt); err != nil {
 			return nil, err
 		}
 		evs = append(evs, ev)
@@ -690,17 +691,44 @@ func loadSessionEvents(ctx context.Context, st *storage.Store, sessionID string)
 	return evs, nil
 }
 
+var xmlPromptEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func escapePromptXML(s string) string {
+	return xmlPromptEscaper.Replace(s)
+}
+
 func detectTestPassSignal(events []sessionEvent) bool {
 	sawPass := false
 	lastFailed := false
 	for _, ev := range events {
-		lower := strings.ToLower(ev.Summary)
-		if !isVerificationCommand(lower) {
+		// Only trust hook-captured shell tool executions (never mcp_agent/decision/bugfix notes).
+		if ev.Source != "" && ev.Source != "hook" {
 			continue
 		}
-		failed := strings.Contains(lower, "(error=")
+		if ev.EventType != "" && ev.EventType != "tool_exec" {
+			continue
+		}
+		lower := strings.TrimSpace(strings.ToLower(ev.Summary))
+		var cmdPart string
+		for _, pfx := range []string{"[run_command] ", "[bash] ", "[shell] "} {
+			if strings.HasPrefix(lower, pfx) {
+				cmdPart = strings.TrimSpace(strings.TrimPrefix(lower, pfx))
+				break
+			}
+		}
+		if cmdPart == "" {
+			continue
+		}
+		if (strings.HasPrefix(cmdPart, "echo ") || strings.HasPrefix(cmdPart, "printf ")) &&
+			!strings.Contains(cmdPart, "&&") && !strings.Contains(cmdPart, ";") {
+			continue
+		}
+		if !isVerificationCommand(cmdPart) {
+			continue
+		}
+		failed := strings.Contains(cmdPart, "(error=")
 		if !failed {
-			if m := exitCodeRe.FindStringSubmatch(lower); len(m) == 2 && m[1] != "0" {
+			if m := exitCodeRe.FindStringSubmatch(cmdPart); len(m) == 2 && m[1] != "0" {
 				failed = true
 			}
 		}

@@ -27,6 +27,18 @@ var (
 	keychainRefRe = regexp.MustCompile(`^keychain:[A-Za-z0-9._:/-]+$`)
 )
 
+func rejectLiteralSecret(field, val string) error {
+	if val == "" {
+		return nil
+	}
+	for _, pat := range literalSecretPatterns {
+		if pat.MatchString(val) {
+			return fmt.Errorf("%s appears to contain a literal secret", field)
+		}
+	}
+	return nil
+}
+
 // ValidateCredentialRef ensures credential references use env: or keychain: and never literal secrets.
 func ValidateCredentialRef(field, ref string) error {
 	if ref == "" {
@@ -128,8 +140,22 @@ func LoadAndValidateProfile(path string, data []byte) (ProfileConfig, error) {
 	if err := ValidateCredentialRef("encryption.key_ref", cfg.Encryption.KeyRef); err != nil {
 		return ProfileConfig{}, fmt.Errorf("validate %s: %w", path, err)
 	}
+	if err := rejectLiteralSecret("dream.provider_ref", cfg.Dream.ProviderRef); err != nil {
+		return ProfileConfig{}, fmt.Errorf("validate %s: %w", path, err)
+	}
+	for i, rem := range cfg.Match.GitRemotes {
+		if err := rejectLiteralSecret(fmt.Sprintf("match.git_remotes[%d]", i), rem); err != nil {
+			return ProfileConfig{}, fmt.Errorf("validate %s: %w", path, err)
+		}
+	}
 	for i, p := range cfg.Egress.AllowedProviders {
 		if err := ValidateCredentialRef(fmt.Sprintf("egress.allowed_providers[%d].api_key_ref", i), p.APIKeyRef); err != nil {
+			return ProfileConfig{}, fmt.Errorf("validate %s: %w", path, err)
+		}
+		if err := rejectLiteralSecret(fmt.Sprintf("egress.allowed_providers[%d].base_url", i), p.BaseURL); err != nil {
+			return ProfileConfig{}, fmt.Errorf("validate %s: %w", path, err)
+		}
+		if err := rejectLiteralSecret(fmt.Sprintf("egress.allowed_providers[%d].project_env", i), p.ProjectEnv); err != nil {
 			return ProfileConfig{}, fmt.Errorf("validate %s: %w", path, err)
 		}
 	}

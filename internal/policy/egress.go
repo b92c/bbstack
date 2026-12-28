@@ -2,20 +2,17 @@ package policy
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/b92c/bbstack/internal/config"
+	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/profile"
 	"github.com/b92c/bbstack/internal/storage"
 )
@@ -88,14 +85,18 @@ func (g *EgressGuard) checkBudgetCaps(ctx context.Context, dreamCfg config.Dream
 
 	if dreamCfg.DailyCostCapUSD > 0 {
 		var daily float64
-		_ = g.store.Reader().QueryRowContext(ctx, `SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM dream_runs WHERE started_at >= ?`, dayAgo).Scan(&daily)
+		if err := g.store.Reader().QueryRowContext(ctx, `SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM dream_runs WHERE started_at >= ?`, dayAgo).Scan(&daily); err != nil {
+			return fmt.Errorf("check daily cost cap: %w", err)
+		}
 		if daily >= dreamCfg.DailyCostCapUSD {
 			return fmt.Errorf("daily cost cap reached ($%.4f >= $%.4f)", daily, dreamCfg.DailyCostCapUSD)
 		}
 	}
 	if dreamCfg.MonthlyCostCapUSD > 0 {
 		var monthly float64
-		_ = g.store.Reader().QueryRowContext(ctx, `SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM dream_runs WHERE started_at >= ?`, monthAgo).Scan(&monthly)
+		if err := g.store.Reader().QueryRowContext(ctx, `SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM dream_runs WHERE started_at >= ?`, monthAgo).Scan(&monthly); err != nil {
+			return fmt.Errorf("check monthly cost cap: %w", err)
+		}
 		if monthly >= dreamCfg.MonthlyCostCapUSD {
 			return fmt.Errorf("monthly cost cap reached ($%.4f >= $%.4f)", monthly, dreamCfg.MonthlyCostCapUSD)
 		}
@@ -133,15 +134,27 @@ func ValidateProviderConfig(p config.ProviderConfig) error {
 	return nil
 }
 
-// NewProviderHTTPClient returns an http.Client with redirects disabled and loopback IP pinning for local providers.
+func isBlockedExternalIP(ip net.IP) bool {
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// Block RFC 6598 CGNAT (100.64.0.0/10)
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+	}
+	return false
+}
+
+// NewProviderHTTPClient returns an http.Client with redirects disabled and IP-pinned dialing.
+// Local providers allow loopback IPs only; external providers reject private/loopback/link-local/metadata IPs.
 func NewProviderHTTPClient(p config.ProviderConfig, timeout time.Duration) *http.Client {
 	localOnly := isLocalProvider(p)
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if !localOnly {
-				return dialer.DialContext(ctx, network, addr)
-			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
@@ -151,11 +164,15 @@ func NewProviderHTTPClient(p config.ProviderConfig, timeout time.Duration) *http
 				return nil, err
 			}
 			if len(ips) == 0 {
-				return nil, fmt.Errorf("no IPs resolved for local provider host %q", host)
+				return nil, fmt.Errorf("no IPs resolved for provider host %q", host)
 			}
 			for _, ip := range ips {
-				if !ip.IP.IsLoopback() {
-					return nil, fmt.Errorf("local provider host %q resolved to non-loopback IP %s", host, ip.IP)
+				if localOnly {
+					if !ip.IP.IsLoopback() {
+						return nil, fmt.Errorf("local provider host %q resolved to non-loopback IP %s", host, ip.IP)
+					}
+				} else if isBlockedExternalIP(ip.IP) {
+					return nil, fmt.Errorf("external provider host %q resolved to blocked non-public IP %s", host, ip.IP)
 				}
 			}
 			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
@@ -196,7 +213,6 @@ func (g *EgressGuard) audit(event string, extra map[string]any) {
 		return
 	}
 	logPath := g.handle.Paths().ProfileAuditLogPath(g.handle.Name())
-	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
 	entry := map[string]any{
 		"ts":      time.Now().UTC().Format(time.RFC3339),
 		"event":   event,
@@ -206,10 +222,5 @@ func (g *EgressGuard) audit(event string, extra map[string]any) {
 		entry[k] = v
 	}
 	b, _ := json.Marshal(entry)
-	sum := sha256.Sum256(b)
-	_ = hex.EncodeToString(sum[:4])
-	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-		_, _ = f.Write(append(b, '\n'))
-		_ = f.Close()
-	}
+	_ = dlp.AppendLineNoFollow(logPath, b)
 }
