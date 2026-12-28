@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>bbstack — One Brain Across Every AI Coding Agent</title>
+  <meta name="description" content="Privacy-first, local-first context and memory control plane for AI coding agents. Your code and engineering memory stay strictly on your machine with isolated work vs personal SQLite databases, automatic DLP scrubbing, and optional AES-XTS encryption.">
+  <meta name="theme-color" content="#080B12">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="bbstack — One Brain Across Every AI Coding Agent">
+  <meta property="og:description" content="Private by architecture. Your rules and memory stay 100% local across Claude Code, Antigravity, Gemini CLI, and OpenCode.">
+  <meta property="og:image" content="assets/screen-dashboard.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a href="#" class="brand" aria-label="bbstack home">
+        <span class="brand-mark" aria-hidden="true">&gt;_</span>
+        <span class="brand-name">bbstack</span>
+        <span class="badge-version">v0.1.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#examples">Examples</a>
+        <a href="#tour">Visual Tour</a>
+        <a href="#agents">Agents</a>
+        <a href="#download">Download</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a class="btn btn-ghost btn-sm" href="https://github.com/b92c/bbstack" target="_blank" rel="noopener noreferrer">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
+          GitHub
+        </a>
+        <a class="btn btn-primary btn-sm" href="#download">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="pill">
+            <span class="pill-dot" aria-hidden="true"></span>
+            Open Source · Apache 2.0 · 100% Local &amp; Private
+          </div>
+          <h1>One Brain Across Every <span class="gradient-text">AI Coding Agent</span></h1>
+          <p class="hero-lead">
+            Your code, architecture rules, and engineering memory stay strictly on your machine. Connect <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, and <strong>OpenCode</strong> with physically isolated <code>work</code> vs <code>personal</code> SQLite databases, automatic DLP secret scrubbing, optional AES-XTS encryption at rest, and zero cloud dependency.
+          </p>
+
+          <div class="hero-ctas">
+            <a id="heroDownloadBtn" class="btn btn-primary btn-lg" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_darwin_arm64.tar.gz">
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="heroDownloadLabel">Download v0.1.0</span>
+            </a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/b92c/bbstack" target="_blank" rel="noopener noreferrer">
+              View on GitHub
+              <span aria-hidden="true">&rarr;</span>
+            </a>
+          </div>
+          <p class="hero-subnote" id="heroPlatformNote">
+            Also available for macOS &amp; Linux (<code>arm64</code> / <code>amd64</code>) — <a href="#download">all builds &amp; checksums</a>
+          </p>
+
+          <div class="quick-install" role="region" aria-label="Quick Go install command">
+            <code>CGO_ENABLED=0 go install github.com/b92c/bbstack/cmd/bbstack@v0.1.0</code>
+            <button type="button" class="copy-btn" data-copy="CGO_ENABLED=0 go install github.com/b92c/bbstack/cmd/bbstack@v0.1.0" aria-label="Copy go install command">Copy</button>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="media-frame">
+            <img
+              src="assets/screen-dashboard.png"
+              alt="bbstack interactive 6-view terminal dashboard showing profile overview, memories, skills, overrides, dream review, and audit health"
+              width="1840"
+              height="1208"
+              fetchpriority="high"
+            >
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Metrics Strip -->
+    <section class="metrics" aria-label="Key benchmarks">
+      <div class="container metrics-grid">
+        <div class="metric-card">
+          <span class="metric-value">0 Bytes</span>
+          <span class="metric-label">Cloud Telemetry or Sync</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-value">AES-XTS</span>
+          <span class="metric-label">Encrypted at Rest</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-value">&lt; 20 ms</span>
+          <span class="metric-label">Local Hook Latency</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-value">4 / 4</span>
+          <span class="metric-label">Zero-Leak Eval Suites</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Private by architecture. Shared across every agent.</h2>
+          <p>Zero cloud lock-in, zero cross-repo leaks between work and personal projects, and zero repeated context.</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="bento-card">
+            <div class="card-icon emerald" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </div>
+            <h3>Strict <code>work</code> vs <code>personal</code> Isolation</h3>
+            <p>Separate SQLite databases, overrides, DLP policies, and LLM egress allowlists enforced via <code>*profile.Handle</code>. Unmatched repositories fail closed into read-only <code>quarantine</code>.</p>
+          </article>
+
+          <article class="bento-card">
+            <div class="card-icon cyan" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <h3>Local DLP &amp; AES-XTS Encryption</h3>
+            <p>Built-in redaction strips tokens, JWTs, PEM/PGP blocks, and DB URIs before persistence or egress. Optional <code>vfs/xts</code> encrypts your profile SQLite database at rest.</p>
+          </article>
+
+          <article class="bento-card">
+            <div class="card-icon indigo" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/></svg>
+            </div>
+            <h3>Multi-Agent Shared Brain</h3>
+            <p>Connect Claude Code, Antigravity, Gemini CLI, and OpenCode to one MCP server and fast-path hook layer. Decisions recorded in one agent are immediately recalled in all others.</p>
+          </article>
+
+          <article class="bento-card">
+            <div class="card-icon cyan" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            </div>
+            <h3>Zero <code>git status</code> Pollution</h3>
+            <p>Repo-specific rules and overrides live externally under <code>~/.config/bbstack/profiles/&lt;profile&gt;/overrides/</code> — your project working trees stay completely clean.</p>
+          </article>
+
+          <article class="bento-card">
+            <div class="card-icon emerald" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+            </div>
+            <h3>Dream System <span class="tag-beta">Beta</span></h3>
+            <p>Runs locally with Ollama to correlate sessions with Git ground truth (<code>git revert</code>, retained commits) and passing tests, staging diffs for human approval before editing any <code>SKILL.md</code>.</p>
+          </article>
+
+          <article class="bento-card">
+            <div class="card-icon indigo" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </div>
+            <h3>Progressive Disclosure (L0–L3)</h3>
+            <p>Stay well under token budgets with tiered manifests, L1 summaries, full L2 skills, and L3 references. Run <code>bbstack explain</code> to inspect every single token injected.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Usage Examples -->
+    <section id="examples" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Usage examples</h2>
+          <p>Drop into any repo in seconds — from initial setup to strict isolation and Dream diff review.</p>
+        </div>
+
+        <div class="tabs-shell">
+          <div class="tab-list" role="tablist" aria-label="bbstack usage examples">
+            <button type="button" role="tab" id="tab-setup" aria-selected="true" aria-controls="panel-setup" tabindex="0">60s Setup</button>
+            <button type="button" role="tab" id="tab-agents" aria-selected="false" aria-controls="panel-agents" tabindex="-1">Switch Agents</button>
+            <button type="button" role="tab" id="tab-isolation" aria-selected="false" aria-controls="panel-isolation" tabindex="-1">Work Isolation</button>
+            <button type="button" role="tab" id="tab-dream" aria-selected="false" aria-controls="panel-dream" tabindex="-1">Dream &amp; Evals</button>
+          </div>
+
+          <div class="tab-panel" id="panel-setup" role="tabpanel" aria-labelledby="tab-setup">
+            <div class="code-card">
+              <div class="code-header">
+                <span>Initialize profiles and wire every agent</span>
+                <button type="button" class="copy-btn" data-copy-target="code-setup">Copy</button>
+              </div>
+              <pre><code id="code-setup"><span class="tok-cm"># 1. Create XDG layout &amp; isolated profiles (~/.config/bbstack, ~/.local/share/bbstack)</span>
+bbstack init --work-path <span class="tok-str">"~/work/**"</span> --personal-path <span class="tok-str">"~/repos/**"</span>
+
+<span class="tok-cm"># 2. Idempotently configure MCP + lifecycle hooks (creates .bbstack.bak backups)</span>
+bbstack setup all
+
+<span class="tok-cm"># 3. Verify isolation, SQLite health, DLP, and agent configs</span>
+bbstack doctor &amp;&amp; bbstack dashboard</code></pre>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="panel-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
+            <div class="code-card">
+              <div class="code-header">
+                <span>Record once, recall across Claude, Antigravity, Gemini &amp; OpenCode</span>
+                <button type="button" class="copy-btn" data-copy-target="code-agents">Copy</button>
+              </div>
+              <pre><code id="code-agents"><span class="tok-cm"># Persist a human-verified architectural rule (pinned = exempt from decay)</span>
+bbstack remember <span class="tok-str">"Always use BEGIN IMMEDIATE in SQLite WAL writes"</span> --kind rule --pin
+
+<span class="tok-cm"># Search or export filtered memories</span>
+bbstack memory list --pinned --kind rule
+bbstack memory search <span class="tok-str">"SQLITE_BUSY WAL"</span>
+
+<span class="tok-cm"># Inspect exact token budget before starting an agent session</span>
+bbstack explain --repo . --task <span class="tok-str">"refactor storage transaction layer"</span></code></pre>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="panel-isolation" role="tabpanel" aria-labelledby="tab-isolation" hidden>
+            <div class="code-card">
+              <div class="code-header">
+                <span>~/.config/bbstack/profiles/work/profile.yaml</span>
+                <button type="button" class="copy-btn" data-copy-target="code-isolation">Copy</button>
+              </div>
+              <pre><code id="code-isolation">name: work
+isolation: strict
+match:
+  paths:
+    - <span class="tok-str">"~/work/**"</span>
+storage:
+  encryption: aes-xts   <span class="tok-cm"># optional encryption at rest via vfs/xts</span>
+egress:
+  allow_providers:
+    - ollama-local      <span class="tok-cm"># block cloud LLM egress for client code</span>
+dlp:
+  mode: strict          <span class="tok-cm"># redact tokens, JWTs, PEM/PGP, DB URIs</span></code></pre>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="panel-dream" role="tabpanel" aria-labelledby="tab-dream" hidden>
+            <div class="code-card">
+              <div class="code-header">
+                <span>Ground-truth consolidation &amp; offline eval harness</span>
+                <button type="button" class="copy-btn" data-copy-target="code-dream">Copy</button>
+              </div>
+              <pre><code id="code-dream"><span class="tok-cm"># Run background consolidation against local Ollama (qwen2.5:3b)</span>
+bbstack dream run --profile personal
+
+<span class="tok-cm"># Review staged unified diffs interactively: [a]pprove, [r]eject, [s]kip</span>
+bbstack dream review
+
+<span class="tok-cm"># Verify Routing, Recall, Anti-Poisoning, and Zero-Leak suites</span>
+bbstack eval</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visual Tour -->
+    <section id="tour" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Visual tour</h2>
+          <p>Real 2x Retina captures from <code>v0.1.0</code>. Click any screenshot to inspect full size.</p>
+        </div>
+
+        <div class="video-showcase">
+          <div class="media-frame">
+            <video controls playsinline preload="none" poster="assets/screen-dashboard.png" width="1840" height="1208">
+              <source src="assets/demo.mp4" type="video/mp4">
+              Your browser does not support HTML5 video. <a href="assets/demo.mp4">Download demo.mp4</a>.
+            </video>
+          </div>
+        </div>
+
+        <div class="gallery-grid">
+          <button type="button" class="gallery-card" data-lightbox="assets/screen-cli-help.png" data-caption="Styled CLI &amp; Grouped Help (bbstack --help) — true-color gradient banner, NO_COLOR safe.">
+            <img src="assets/screen-cli-help.png" alt="bbstack CLI help output with true-color ASCII banner and grouped commands" width="1840" height="1814" loading="lazy">
+            <span class="gallery-caption"><strong>CLI &amp; Help</strong> — <code>bbstack --help</code></span>
+          </button>
+
+          <button type="button" class="gallery-card" data-lightbox="assets/screen-explain.png" data-caption="Context Compiler (bbstack explain) — exact profile resolution, token budget breakdown, and ranked memories.">
+            <img src="assets/screen-explain.png" alt="bbstack explain showing profile resolution, token budget, and ranked memories" width="1840" height="764" loading="lazy">
+            <span class="gallery-caption"><strong>Context Compiler</strong> — <code>bbstack explain</code></span>
+          </button>
+
+          <button type="button" class="gallery-card" data-lightbox="assets/screen-memory-eval.png" data-caption="Diagnostics, Pinned Memory &amp; Offline Evals — doctor, remember, memory list, and 4/4 eval suites.">
+            <img src="assets/screen-memory-eval.png" alt="bbstack doctor, memory list, and offline eval results" width="1840" height="855" loading="lazy">
+            <span class="gallery-caption"><strong>Health &amp; Evals</strong> — <code>doctor</code> · <code>eval</code></span>
+          </button>
+
+          <button type="button" class="gallery-card" data-lightbox="assets/screen-dream-review.png" data-caption="Human-in-the-Loop Skill Promotion (bbstack dream review) — approve, reject, or skip staged unified diffs.">
+            <img src="assets/screen-dream-review.png" alt="bbstack dream review TUI showing staged unified diff approval" width="960" height="560" loading="lazy">
+            <span class="gallery-caption"><strong>Dream Review</strong> — <code>dream review</code></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Supported Agents -->
+    <section id="agents" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Works with your entire agent stack</h2>
+          <p>Idempotent setup with automatic <code>.bbstack.bak</code> backups — plus universal CLI fallback for any model.</p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="agents-table">
+            <thead>
+              <tr>
+                <th scope="col">Agent</th>
+                <th scope="col">Setup Command</th>
+                <th scope="col">MCP Server</th>
+                <th scope="col">Lifecycle Hooks</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Claude Code</strong></td>
+                <td><code>bbstack setup claude</code></td>
+                <td><span class="status-yes">Yes</span></td>
+                <td><code>SessionStart</code>, <code>PostToolUse</code>, <code>Stop</code></td>
+              </tr>
+              <tr>
+                <td><strong>Antigravity</strong></td>
+                <td><code>bbstack setup antigravity --profile personal</code></td>
+                <td><span class="status-yes">Yes</span></td>
+                <td><code>SessionStart</code>, <code>PostToolUse</code>, <code>Stop</code></td>
+              </tr>
+              <tr>
+                <td><strong>Gemini CLI</strong></td>
+                <td><code>bbstack setup gemini</code></td>
+                <td><span class="status-yes">Yes</span></td>
+                <td><code>SessionStart</code></td>
+              </tr>
+              <tr>
+                <td><strong>OpenCode</strong></td>
+                <td><code>bbstack setup opencode</code></td>
+                <td><span class="status-yes">Yes</span></td>
+                <td><code>AGENTS.md</code> / MCP</td>
+              </tr>
+              <tr>
+                <td><strong>Any MCP Client</strong></td>
+                <td><code>bbstack mcp serve [--profile &lt;name&gt;]</code></td>
+                <td><span class="status-yes">Yes</span></td>
+                <td>Optional</td>
+              </tr>
+              <tr>
+                <td><strong>Non-MCP Models</strong></td>
+                <td><code>bbstack export-prompt --repo .</code></td>
+                <td><span class="status-fallback">Fallback</span></td>
+                <td>stdout / clipboard</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download -->
+    <section id="download" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Download <code>bbstack v0.1.0</code></h2>
+          <p>Prebuilt standalone binaries for macOS and Linux, verified locally with SHA-256 checksums.</p>
+        </div>
+
+        <div class="download-grid">
+          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_darwin_arm64.tar.gz">
+            <span class="dl-os">macOS · Apple Silicon</span>
+            <span class="dl-arch">darwin_arm64.tar.gz</span>
+            <span class="dl-action">Download &darr;</span>
+          </a>
+          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_darwin_amd64.tar.gz">
+            <span class="dl-os">macOS · Intel</span>
+            <span class="dl-arch">darwin_amd64.tar.gz</span>
+            <span class="dl-action">Download &darr;</span>
+          </a>
+          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_linux_arm64.tar.gz">
+            <span class="dl-os">Linux · ARM64</span>
+            <span class="dl-arch">linux_arm64.tar.gz</span>
+            <span class="dl-action">Download &darr;</span>
+          </a>
+          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_linux_amd64.tar.gz">
+            <span class="dl-os">Linux · x86_64</span>
+            <span class="dl-arch">linux_amd64.tar.gz</span>
+            <span class="dl-action">Download &darr;</span>
+          </a>
+        </div>
+
+        <div class="code-card dl-verify">
+          <div class="code-header">
+            <span>Install &amp; verify SHA-256 via curl</span>
+            <button type="button" class="copy-btn" data-copy-target="code-curl">Copy</button>
+          </div>
+          <pre><code id="code-curl">OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+ARCH="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+TAR="bbstack_0.1.0_${OS}_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/b92c/bbstack/releases/download/v0.1.0/${TAR}"
+curl -fsSLO "https://github.com/b92c/bbstack/releases/download/v0.1.0/checksums.txt"
+sha256sum -c --ignore-missing checksums.txt 2&gt;/dev/null \
+  || shasum -a 256 -c --ignore-missing checksums.txt
+tar -xzf "${TAR}" bbstack &amp;&amp; sudo mv bbstack /usr/local/bin/bbstack
+rm -f "${TAR}" checksums.txt</code></pre>
+        </div>
+
+        <p class="dl-links">
+          <a href="https://github.com/b92c/bbstack/releases/download/v0.1.0/checksums.txt">checksums.txt</a>
+          <span aria-hidden="true">·</span>
+          <a href="https://github.com/b92c/bbstack/releases/tag/v0.1.0" target="_blank" rel="noopener noreferrer">Release Notes on GitHub</a>
+          <span aria-hidden="true">·</span>
+          <a href="https://github.com/b92c/bbstack/blob/main/docs/tutorial-dia-a-dia.md" target="_blank" rel="noopener noreferrer">Tutorial (PT-BR)</a>
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="brand-mark" aria-hidden="true">&gt;_</span>
+        <span><strong>bbstack</strong> — Apache 2.0 License</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/b92c/bbstack" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/b92c/bbstack/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/b92c/bbstack/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="https://github.com/b92c/bbstack/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+        <a href="https://github.com/b92c/bbstack/blob/main/docs/tutorial-dia-a-dia.md" target="_blank" rel="noopener noreferrer">Tutorial (PT-BR)</a>
+        <a href="https://github.com/b92c/bbstack/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal (closedby="any" + Safari fallback in app.js) -->
+  <dialog id="lightbox" closedby="any" aria-labelledby="lightboxTitle">
+    <form method="dialog" class="lightbox-shell">
+      <div class="lightbox-bar">
+        <h2 id="lightboxTitle" class="lightbox-title">Screenshot</h2>
+        <button type="submit" class="btn btn-ghost btn-sm" aria-label="Close screenshot preview">Close</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightboxImg" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="">
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
