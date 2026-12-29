@@ -91,6 +91,20 @@
         "embeddings": { "type": "string", "enum": ["disabled", "local_only", "ollama", "provider_ref"] },
         "embedding_model": { "type": "string" }
       }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enable": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+        },
+        "disable": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+        }
+      }
     }
   }
 }

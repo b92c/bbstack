@@ -172,12 +172,16 @@ func (s *Server) resolveRepoAndHandle(ctx context.Context, repoPath string) (rep
 }
 
 func (s *Server) loadCatalogForHandle(h *profile.Handle) map[string]skills.Skill {
-	packDirs := skills.LoadPackSkillDirs(s.opts.Paths.PacksDir())
-	profileSkillsDir := ""
-	if !h.IsQuarantined() {
-		profileSkillsDir = s.opts.Paths.ProfileSkillsDir(h.Name())
+	var globalCfg *config.GlobalConfig
+	if g, err := config.LoadGlobal(s.opts.Paths); err == nil {
+		globalCfg = &g
 	}
-	cat, _ := skills.LoadLayered(s.opts.Paths.SkillsDir(), packDirs, profileSkillsDir)
+	var profileCfg *config.ProfileConfig
+	if !h.IsQuarantined() {
+		pc := h.Config()
+		profileCfg = &pc
+	}
+	cat, _, _ := skills.LoadForRuntime(s.opts.Paths, globalCfg, profileCfg)
 	return cat
 }
 

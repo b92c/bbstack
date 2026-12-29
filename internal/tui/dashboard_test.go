@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +275,10 @@ L2 deep detailed rules for Go concurrency and error handling.
 	if !strings.Contains(view, "requires missing skill") {
 		t.Fatalf("expected ValidateCatalog warning in Skills view:\n%s", view)
 	}
+	for i := 0; i < 6 && !strings.Contains(view, "> [x] go-skill"); i++ {
+		m, _ = sendKey(m, "j")
+		view = m.View()
+	}
 	if !strings.Contains(view, "L1 compact guidance for Go.") || strings.Contains(view, "L2 deep detailed rules") {
 		t.Fatalf("expected L1 summary initially, not L2:\n%s", view)
 	}
@@ -282,6 +287,70 @@ L2 deep detailed rules for Go concurrency and error handling.
 	view = m.View()
 	if !strings.Contains(view, "L2 deep detailed rules for Go concurrency") {
 		t.Fatalf("expected L2 body after pressing 'v':\n%s", view)
+	}
+}
+
+func TestDashboard_SkillsSpaceToggleEnableDisableAndLocked(t *testing.T) {
+	fx := setupDashboardFixture(t, "personal")
+	m := NewDashboardModel(context.Background(), fx.handle, fx.repoID, fx.repoDir, nil)
+	m, _ = sendKey(m, "3")
+
+	// Locked skill cannot be disabled with Space
+	view := m.View()
+	if !strings.Contains(view, "> [x] security-baseline") {
+		t.Fatalf("expected security-baseline selected at row 0:\n%s", view)
+	}
+	m, _ = sendKey(m, " ")
+	if !strings.Contains(m.statusMsg, "locked") {
+		t.Fatalf("expected locked warning on Space for security-baseline, got %q", m.statusMsg)
+	}
+
+	// Move to inactive built-in skill 'bug-fixer'
+	found := false
+	for i := 0; i < len(m.skillItems); i++ {
+		if m.skillItems[m.skillCursor].Skill.Meta.ID == "bug-fixer" {
+			found = true
+			break
+		}
+		m, _ = sendKey(m, "j")
+	}
+	if !found {
+		t.Fatalf("expected inactive catalog skill 'bug-fixer' to be listed in Skills tab")
+	}
+	if m.skillItems[m.skillCursor].Active {
+		t.Fatal("expected 'bug-fixer' to start inactive")
+	}
+
+	// Press Space to enable
+	m, _ = sendKey(m, " ")
+	if !strings.Contains(m.statusMsg, `Enabled skill "bug-fixer"`) {
+		t.Fatalf("unexpected status after enable: %q", m.statusMsg)
+	}
+	if !m.skillItems[m.skillCursor].Active {
+		t.Fatal("expected 'bug-fixer' to be active after pressing Space")
+	}
+	pc, err := config.LoadProfile(fx.paths, "personal")
+	if err != nil {
+		t.Fatalf("LoadProfile failed: %v", err)
+	}
+	if !slices.Contains(pc.Skills.Enable, "bug-fixer") {
+		t.Fatalf("expected 'bug-fixer' persisted in profile Skills.Enable, got %+v", pc.Skills)
+	}
+
+	// Press Space again to disable
+	m, _ = sendKey(m, " ")
+	if !strings.Contains(m.statusMsg, `Disabled skill "bug-fixer"`) {
+		t.Fatalf("unexpected status after disable: %q", m.statusMsg)
+	}
+	if m.skillItems[m.skillCursor].Active {
+		t.Fatal("expected 'bug-fixer' to be inactive after pressing Space again")
+	}
+	pc, err = config.LoadProfile(fx.paths, "personal")
+	if err != nil {
+		t.Fatalf("LoadProfile failed: %v", err)
+	}
+	if !slices.Contains(pc.Skills.Disable, "bug-fixer") {
+		t.Fatalf("expected 'bug-fixer' persisted in profile Skills.Disable, got %+v", pc.Skills)
 	}
 }
 

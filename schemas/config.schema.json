@@ -10,6 +10,21 @@
     "profiles": {
       "type": "array",
       "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$" }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog_defaults": { "type": "boolean" },
+        "enabled": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+        },
+        "disabled": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+        }
+      }
     }
   },
   "additionalProperties": false

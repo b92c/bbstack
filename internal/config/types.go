@@ -2,22 +2,42 @@ package config
 
 // GlobalConfig represents ~/.config/bbstack/config.yaml.
 type GlobalConfig struct {
-	Version         int      `yaml:"version" json:"version"`
-	UnmatchedPolicy string   `yaml:"unmatched_policy" json:"unmatched_policy"` // quarantine | default_profile
-	DefaultProfile  string   `yaml:"default_profile,omitempty" json:"default_profile,omitempty"`
-	Profiles        []string `yaml:"profiles" json:"profiles"`
+	Version         int                `yaml:"version" json:"version"`
+	UnmatchedPolicy string             `yaml:"unmatched_policy" json:"unmatched_policy"` // quarantine | default_profile
+	DefaultProfile  string             `yaml:"default_profile,omitempty" json:"default_profile,omitempty"`
+	Profiles        []string           `yaml:"profiles" json:"profiles"`
+	Skills          GlobalSkillsConfig `yaml:"skills,omitempty" json:"skills,omitempty"`
+}
+
+// GlobalSkillsConfig controls built-in skill catalog activation globally.
+type GlobalSkillsConfig struct {
+	CatalogDefaults *bool    `yaml:"catalog_defaults,omitempty" json:"catalog_defaults,omitempty"`
+	Enabled         []string `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Disabled        []string `yaml:"disabled,omitempty" json:"disabled,omitempty"`
+}
+
+// UseCatalogDefaults returns true unless catalog_defaults is explicitly false.
+func (c GlobalSkillsConfig) UseCatalogDefaults() bool {
+	return c.CatalogDefaults == nil || *c.CatalogDefaults
+}
+
+// ProfileSkillsConfig overrides skill activation for a single profile.
+type ProfileSkillsConfig struct {
+	Enable  []string `yaml:"enable,omitempty" json:"enable,omitempty"`
+	Disable []string `yaml:"disable,omitempty" json:"disable,omitempty"`
 }
 
 // ProfileConfig represents ~/.config/bbstack/profiles/<name>/profile.yaml.
 type ProfileConfig struct {
-	Name       string           `yaml:"name" json:"name"`
-	Isolation  string           `yaml:"isolation" json:"isolation"` // strict | standard
-	Match      MatchConfig      `yaml:"match,omitempty" json:"match,omitempty"`
-	Encryption EncryptionConfig `yaml:"encryption,omitempty" json:"encryption,omitempty"`
-	Egress     EgressConfig     `yaml:"egress,omitempty" json:"egress,omitempty"`
-	DLP        DLPConfig        `yaml:"dlp,omitempty" json:"dlp,omitempty"`
-	Dream      DreamConfig      `yaml:"dream,omitempty" json:"dream,omitempty"`
-	Context    ContextConfig    `yaml:"context,omitempty" json:"context,omitempty"`
+	Name       string              `yaml:"name" json:"name"`
+	Isolation  string              `yaml:"isolation" json:"isolation"` // strict | standard
+	Match      MatchConfig         `yaml:"match,omitempty" json:"match,omitempty"`
+	Encryption EncryptionConfig    `yaml:"encryption,omitempty" json:"encryption,omitempty"`
+	Egress     EgressConfig        `yaml:"egress,omitempty" json:"egress,omitempty"`
+	DLP        DLPConfig           `yaml:"dlp,omitempty" json:"dlp,omitempty"`
+	Dream      DreamConfig         `yaml:"dream,omitempty" json:"dream,omitempty"`
+	Context    ContextConfig       `yaml:"context,omitempty" json:"context,omitempty"`
+	Skills     ProfileSkillsConfig `yaml:"skills,omitempty" json:"skills,omitempty"`
 }
 
 type MatchConfig struct {

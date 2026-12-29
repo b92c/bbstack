@@ -2,6 +2,19 @@
 
 All notable changes to `bbstack` are documented in this file.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **Built-in Skill Catalog (21 Offline Presets):** Embedded Schema v2 skills via `//go:embed` (`internal/skills/builtin_catalog.go`), zero network calls and non-destructive upgrades.
+  - **5 active by default:** `security-baseline` (`locked`), `code-review`, `frontend-react`, `backend-go`, `backend-python`.
+  - **10 engineering role playbooks (opt-in):** `bug-fixer`, `feature-developer`, `test-writer`, `refactoring-specialist`, `performance-optimizer`, `documentation-writer`, `phase-planner`, `security-auditor`, `agent-architect`, `prompt-engineer`.
+  - **6 complementary presets (opt-in):** `typescript-strict`, `sql-postgres`, `docker-devops`, `api-design`, `git-pr-hygiene`, `multi-agent-quality-gate`.
+- Backwards-compatible `skills` configuration blocks in `config.yaml` (`catalog_defaults`, `enabled`, `disabled`) and `profile.yaml` (`enable`, `disable`), with matching JSON Schema updates.
+- New CLI commands: `bbstack skills catalog [--json]`, `bbstack skills select [--profile]`, `bbstack skills enable`, `bbstack skills disable` (refuses `locked`), `bbstack skills show`, and `bbstack skills customize` (`0600`).
+- `bbstack init` flags `--skills <csv>` and `--no-presets`, plus interactive Bubble Tea multi-select picker in TTY mode.
+- **Dashboard Skills tab (`Tab 3`) toggle:** Lists active (`[x]`) and inactive (`[ ]`) catalog skills and toggles activation directly with **Spacebar**, persisting to the active profile `profile.yaml` while protecting `locked` skills.
+- Privacy-first single-page product showcase site (`site/`) with vector terminal brain logo/favicon and AI-first bilingual tutorials (`docs/daily-workflow.md`, `docs/tutorial-dia-a-dia.md`).
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

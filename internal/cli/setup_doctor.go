@@ -136,7 +136,7 @@ func newDoctorCmd() *cobra.Command {
 				fmt.Printf("[%-4s] %s\n", dlp.SanitizeTerminalLine(agItem.Status), dlp.SanitizeTerminalLine(agItem.Detail))
 			}
 
-			cat, loadErrs := skills.LoadLayered(paths.SkillsDir(), nil, "")
+			cat, entries, loadErrs := skills.LoadForRuntime(paths, &global, nil)
 			for _, le := range loadErrs {
 				fmt.Printf("[WARN] Skill load error: %s\n", dlp.SanitizeTerminalLine(le.Error()))
 				issues++
@@ -144,7 +144,7 @@ func newDoctorCmd() *cobra.Command {
 			for _, w := range skills.ValidateCatalog(cat) {
 				fmt.Printf("[WARN] %s\n", dlp.SanitizeTerminalLine(w))
 			}
-			fmt.Printf("[OK]   Loaded %d global skills\n", len(cat))
+			fmt.Printf("[OK]   Skills: %d active / %d in catalog\n", len(cat), len(entries))
 
 			if issues > 0 {
 				return fmt.Errorf("doctor found %d issue(s)", issues)

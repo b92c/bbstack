@@ -24,11 +24,12 @@
       <a href="#" class="brand" aria-label="bbstack home">
         <img class="brand-logo" src="assets/logo.svg" alt="" width="32" height="32">
         <span class="brand-name">bbstack</span>
-        <span class="badge-version">v0.1.0</span>
+        <span class="badge-version">v0.2.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
+        <a href="#catalog">Skills</a>
         <a href="#examples">Examples</a>
         <a href="#tour">Visual Tour</a>
         <a href="#agents">Agents</a>
@@ -61,9 +62,9 @@
           </p>
 
           <div class="hero-ctas">
-            <a id="heroDownloadBtn" class="btn btn-primary btn-lg" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_darwin_arm64.tar.gz">
+            <a id="heroDownloadBtn" class="btn btn-primary btn-lg" href="https://github.com/b92c/bbstack/releases/download/v0.2.0/bbstack_0.2.0_darwin_arm64.tar.gz">
               <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span id="heroDownloadLabel">Download v0.1.0</span>
+              <span id="heroDownloadLabel">Download v0.2.0</span>
             </a>
             <a class="btn btn-secondary btn-lg" href="https://github.com/b92c/bbstack" target="_blank" rel="noopener noreferrer">
               View on GitHub
@@ -75,8 +76,8 @@
           </p>
 
           <div class="quick-install" role="region" aria-label="Quick Go install command">
-            <code>CGO_ENABLED=0 go install github.com/b92c/bbstack/cmd/bbstack@v0.1.0</code>
-            <button type="button" class="copy-btn" data-copy="CGO_ENABLED=0 go install github.com/b92c/bbstack/cmd/bbstack@v0.1.0" aria-label="Copy go install command">Copy</button>
+            <code>CGO_ENABLED=0 go install github.com/b92c/bbstack/cmd/bbstack@v0.2.0</code>
+            <button type="button" class="copy-btn" data-copy="CGO_ENABLED=0 go install github.com/b92c/bbstack/cmd/bbstack@v0.2.0" aria-label="Copy go install command">Copy</button>
           </div>
         </div>
 
@@ -176,8 +177,86 @@
       </div>
     </section>
 
+    <!-- Built-in Skill Catalog -->
+    <section id="catalog" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <div class="pill">
+            <span class="pill-dot" aria-hidden="true"></span>
+            New in v0.2.0 · 100% Offline Presets
+          </div>
+          <h2>21 Curated Skill Presets — Built Right Into the Binary</h2>
+          <p>Start immediately with React, Go, and Python active by default. Toggle role playbooks and infra presets anytime via CLI, <code>bbstack dashboard</code> (<code>Space</code>), or by asking your AI.</p>
+        </div>
+
+        <div class="catalog-grid">
+          <article class="catalog-group">
+            <div class="catalog-group-head">
+              <h3>Core &amp; Stack Defaults</h3>
+              <span class="catalog-badge active">5 Active</span>
+            </div>
+            <p class="catalog-desc">Enabled out of the box and auto-routed only when your repo matches their files or dependencies.</p>
+            <div class="skill-chips">
+              <span class="skill-chip locked">security-baseline <small>LOCKED</small></span>
+              <span class="skill-chip active">code-review</span>
+              <span class="skill-chip active">frontend-react</span>
+              <span class="skill-chip active">backend-go</span>
+              <span class="skill-chip active">backend-python</span>
+            </div>
+          </article>
+
+          <article class="catalog-group">
+            <div class="catalog-group-head">
+              <h3>Engineering Role Playbooks</h3>
+              <span class="catalog-badge">10 Opt-in</span>
+            </div>
+            <p class="catalog-desc">Focused playbooks for every stage of delivery — zero copy-pasted markdown files inside project repos.</p>
+            <div class="skill-chips">
+              <span class="skill-chip">bug-fixer</span>
+              <span class="skill-chip">feature-developer</span>
+              <span class="skill-chip">test-writer</span>
+              <span class="skill-chip">refactoring-specialist</span>
+              <span class="skill-chip">performance-optimizer</span>
+              <span class="skill-chip">documentation-writer</span>
+              <span class="skill-chip">phase-planner</span>
+              <span class="skill-chip">security-auditor</span>
+              <span class="skill-chip">agent-architect</span>
+              <span class="skill-chip">prompt-engineer</span>
+            </div>
+          </article>
+
+          <article class="catalog-group">
+            <div class="catalog-group-head">
+              <h3>Stack, Data &amp; Workflow</h3>
+              <span class="catalog-badge">6 Opt-in</span>
+            </div>
+            <p class="catalog-desc">Enable globally or per profile (<code>work</code> vs <code>personal</code>) without touching unrelated repositories.</p>
+            <div class="skill-chips">
+              <span class="skill-chip">typescript-strict</span>
+              <span class="skill-chip">sql-postgres</span>
+              <span class="skill-chip">docker-devops</span>
+              <span class="skill-chip">api-design</span>
+              <span class="skill-chip">git-pr-hygiene</span>
+              <span class="skill-chip">multi-agent-quality-gate</span>
+            </div>
+          </article>
+        </div>
+
+        <div class="code-card catalog-cli">
+          <div class="code-header">
+            <span>Browse, toggle with Space in dashboard, or enable from CLI</span>
+            <button type="button" class="copy-btn" data-copy-target="code-catalog">Copy</button>
+          </div>
+          <pre><code id="code-catalog">bbstack skills catalog                    <span class="tok-cm"># list all 21 skills with status &amp; source</span>
+bbstack skills select --profile personal  <span class="tok-cm"># interactive multi-select picker</span>
+bbstack skills enable bug-fixer sql-postgres
+bbstack dashboard                         <span class="tok-cm"># press 3 (Skills) → Space to toggle live</span></code></pre>
+        </div>
+      </div>
+    </section>
+
     <!-- Usage Examples -->
-    <section id="examples" class="section section-alt">
+    <section id="examples" class="section">
       <div class="container">
         <div class="section-head">
           <h2>Usage examples</h2>
@@ -381,27 +460,27 @@ bbstack eval</code></pre>
     <section id="download" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>Download <code>bbstack v0.1.0</code></h2>
+          <h2>Download <code>bbstack v0.2.0</code></h2>
           <p>Prebuilt standalone binaries for macOS and Linux, verified locally with SHA-256 checksums.</p>
         </div>
 
         <div class="download-grid">
-          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_darwin_arm64.tar.gz">
+          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.2.0/bbstack_0.2.0_darwin_arm64.tar.gz">
             <span class="dl-os">macOS · Apple Silicon</span>
             <span class="dl-arch">darwin_arm64.tar.gz</span>
             <span class="dl-action">Download &darr;</span>
           </a>
-          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_darwin_amd64.tar.gz">
+          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.2.0/bbstack_0.2.0_darwin_amd64.tar.gz">
             <span class="dl-os">macOS · Intel</span>
             <span class="dl-arch">darwin_amd64.tar.gz</span>
             <span class="dl-action">Download &darr;</span>
           </a>
-          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_linux_arm64.tar.gz">
+          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.2.0/bbstack_0.2.0_linux_arm64.tar.gz">
             <span class="dl-os">Linux · ARM64</span>
             <span class="dl-arch">linux_arm64.tar.gz</span>
             <span class="dl-action">Download &darr;</span>
           </a>
-          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.1.0/bbstack_0.1.0_linux_amd64.tar.gz">
+          <a class="dl-card" href="https://github.com/b92c/bbstack/releases/download/v0.2.0/bbstack_0.2.0_linux_amd64.tar.gz">
             <span class="dl-os">Linux · x86_64</span>
             <span class="dl-arch">linux_amd64.tar.gz</span>
             <span class="dl-action">Download &darr;</span>
@@ -415,9 +494,9 @@ bbstack eval</code></pre>
           </div>
           <pre><code id="code-curl">OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
-TAR="bbstack_0.1.0_${OS}_${ARCH}.tar.gz"
-curl -fsSLO "https://github.com/b92c/bbstack/releases/download/v0.1.0/${TAR}"
-curl -fsSLO "https://github.com/b92c/bbstack/releases/download/v0.1.0/checksums.txt"
+TAR="bbstack_0.2.0_${OS}_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/b92c/bbstack/releases/download/v0.2.0/${TAR}"
+curl -fsSLO "https://github.com/b92c/bbstack/releases/download/v0.2.0/checksums.txt"
 sha256sum -c --ignore-missing checksums.txt 2&gt;/dev/null \
   || shasum -a 256 -c --ignore-missing checksums.txt
 tar -xzf "${TAR}" bbstack &amp;&amp; sudo mv bbstack /usr/local/bin/bbstack
@@ -425,9 +504,9 @@ rm -f "${TAR}" checksums.txt</code></pre>
         </div>
 
         <p class="dl-links">
-          <a href="https://github.com/b92c/bbstack/releases/download/v0.1.0/checksums.txt">checksums.txt</a>
+          <a href="https://github.com/b92c/bbstack/releases/download/v0.2.0/checksums.txt">checksums.txt</a>
           <span aria-hidden="true">·</span>
-          <a href="https://github.com/b92c/bbstack/releases/tag/v0.1.0" target="_blank" rel="noopener noreferrer">Release Notes on GitHub</a>
+          <a href="https://github.com/b92c/bbstack/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">Release Notes on GitHub</a>
           <span aria-hidden="true">·</span>
           <a href="https://github.com/b92c/bbstack/blob/main/docs/daily-workflow.md" target="_blank" rel="noopener noreferrer">Tutorial (EN)</a>
           <span aria-hidden="true">·</span>
