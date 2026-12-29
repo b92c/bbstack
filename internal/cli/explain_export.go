@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/b92c/bbstack/internal/compiler"
+	"github.com/b92c/bbstack/internal/config"
 	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/embeddings"
 	"github.com/b92c/bbstack/internal/repo"
@@ -100,11 +101,16 @@ func compileForCLI(cmd *cobra.Command, repoPath, taskHint, explicitProfile strin
 	}
 	fp := repo.DetectStack(cmd.Context(), id, repoPath, paths.IndexCacheDir(), h.IsQuarantined())
 
-	profileSkillsDir := ""
-	if !h.IsQuarantined() {
-		profileSkillsDir = paths.ProfileSkillsDir(h.Name())
+	var globalCfg *config.GlobalConfig
+	if g, err := config.LoadGlobal(paths); err == nil {
+		globalCfg = &g
 	}
-	cat, loadErrs := skills.LoadLayered(paths.SkillsDir(), skills.LoadPackSkillDirs(paths.PacksDir()), profileSkillsDir)
+	var profileCfg *config.ProfileConfig
+	if !h.IsQuarantined() {
+		pc := h.Config()
+		profileCfg = &pc
+	}
+	cat, _, loadErrs := skills.LoadForRuntime(paths, globalCfg, profileCfg)
 	for _, le := range loadErrs {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warn: %s\n", dlp.SanitizeTerminalLine(le.Error()))
 	}

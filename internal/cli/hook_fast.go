@@ -114,7 +114,12 @@ func runHookFastPath(args []string, captureHandler HookHandler, allowDetached bo
 		}
 		profileName = h.Name()
 		fp := repo.DetectStackWithOptions(ctx, id, cwd, paths.IndexCacheDir(), repo.DetectStackOptions{SkipGitStatus: true})
-		cat, _ := skills.LoadLayered(paths.SkillsDir(), nil, "")
+		var profileCfg *config.ProfileConfig
+		if !h.IsQuarantined() {
+			pc := h.Config()
+			profileCfg = &pc
+		}
+		cat, _, _ := skills.LoadForRuntime(paths, &global, profileCfg)
 		matches := skills.Route(cat, fp, "", "")
 		l0 := compiler.BuildL0Only(h, id, fp, matches)
 

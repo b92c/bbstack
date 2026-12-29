@@ -506,20 +506,21 @@ func RunProfileHealthChecks(ctx context.Context, paths config.Paths, activeProfi
 		})
 	}
 
-	profileSkillsDir := ""
+	var profileCfg *config.ProfileConfig
 	if activeProfileName == "" || activeProfileName == "quarantine" {
 		rep.Items = append(rep.Items, HealthCheckItem{
 			Status: "WARN",
 			Detail: "Profile \"quarantine\": isolated read-only mode (profile config/storage skipped)",
 		})
 	} else {
-		if _, err := config.LoadProfile(paths, activeProfileName); err != nil {
+		if pc, err := config.LoadProfile(paths, activeProfileName); err != nil {
 			rep.Items = append(rep.Items, HealthCheckItem{
 				Status: "FAIL",
 				Detail: fmt.Sprintf("Profile %q: %v", activeProfileName, err),
 			})
 			rep.Issues++
 		} else {
+			profileCfg = &pc
 			rep.Items = append(rep.Items, HealthCheckItem{
 				Status: "OK",
 				Detail: fmt.Sprintf("Profile %q validated (zero literal secrets)", activeProfileName),
@@ -541,12 +542,14 @@ func RunProfileHealthChecks(ctx context.Context, paths config.Paths, activeProfi
 
 		rep.Items = append(rep.Items, CheckProfileDLPAudit(paths, activeProfileName))
 		rep.Items = append(rep.Items, CheckProfileLatency(paths, activeProfileName))
-
-		profileSkillsDir = paths.ProfileSkillsDir(activeProfileName)
 	}
 
 	if cat == nil && loadErrs == nil {
-		cat, loadErrs = skills.LoadLayered(paths.SkillsDir(), skills.LoadPackSkillDirs(paths.PacksDir()), profileSkillsDir)
+		var globalCfg *config.GlobalConfig
+		if err == nil {
+			globalCfg = &global
+		}
+		cat, _, loadErrs = skills.LoadForRuntime(paths, globalCfg, profileCfg)
 	}
 	for _, le := range loadErrs {
 		rep.Items = append(rep.Items, HealthCheckItem{

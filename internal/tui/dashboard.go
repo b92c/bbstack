@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/b92c/bbstack/internal/compiler"
+	"github.com/b92c/bbstack/internal/config"
 	"github.com/b92c/bbstack/internal/dlp"
 	"github.com/b92c/bbstack/internal/doctor"
 	"github.com/b92c/bbstack/internal/dream"
@@ -42,12 +43,14 @@ var tabTitles = []string{
 	"6 Audit / Health",
 }
 
-// DashboardSkillItem pairs a loaded skill with its routing score for the current repo.
+// DashboardSkillItem pairs a loaded skill with its routing score and activation state for the current repo.
 type DashboardSkillItem struct {
-	Skill   skills.Skill
-	Score   float64
-	Reasons []string
-	Matched bool
+	Skill    skills.Skill
+	Score    float64
+	Reasons  []string
+	Matched  bool
+	Active   bool
+	Category string
 }
 
 type confirmModal struct {
@@ -226,15 +229,23 @@ func (m *DashboardModel) Refresh() {
 	paths := m.handle.Paths()
 	m.stack = repo.DetectStack(m.ctx, m.repo, m.repoPath, paths.IndexCacheDir(), quarantined)
 
-	profileSkillsDir := ""
-	if !quarantined {
-		profileSkillsDir = paths.ProfileSkillsDir(m.handle.Name())
+	var globalCfg *config.GlobalConfig
+	if g, err := config.LoadGlobal(paths); err == nil {
+		globalCfg = &g
 	}
-	cat, loadErrs := skills.LoadLayered(paths.SkillsDir(), skills.LoadPackSkillDirs(paths.PacksDir()), profileSkillsDir)
+	var profileCfg *config.ProfileConfig
+	if !quarantined {
+		pc, err := config.LoadProfile(paths, m.handle.Name())
+		if err != nil {
+			pc = m.handle.Config()
+		}
+		profileCfg = &pc
+	}
+	cat, entries, loadErrs := skills.LoadForRuntime(paths, globalCfg, profileCfg)
 	m.catalog = cat
 	m.skillLoadErrs = loadErrs
 	m.skillLintWarnings = skills.ValidateCatalog(cat)
-	m.buildSkillItems(cat)
+	m.buildSkillItems(cat, entries)
 
 	if quarantined {
 		m.memories = nil
@@ -352,17 +363,25 @@ func (m *DashboardModel) refreshDBAndCompile() {
 	})
 }
 
-func (m *DashboardModel) buildSkillItems(cat map[string]skills.Skill) {
+func (m *DashboardModel) buildSkillItems(cat map[string]skills.Skill, entries []skills.CatalogEntry) {
+	catMeta := make(map[string]skills.CatalogEntry, len(entries))
+	for _, e := range entries {
+		catMeta[e.ID] = e
+	}
+
 	matches := skills.Route(cat, m.stack, "", "")
-	items := make([]DashboardSkillItem, 0, len(cat))
-	seen := make(map[string]bool, len(matches))
+	items := make([]DashboardSkillItem, 0, len(entries))
+	seen := make(map[string]bool, len(entries))
 	for _, mt := range matches {
-		seen[mt.Skill.Meta.ID] = true
+		id := mt.Skill.Meta.ID
+		seen[id] = true
 		items = append(items, DashboardSkillItem{
-			Skill:   mt.Skill,
-			Score:   mt.Score,
-			Reasons: mt.Reasons,
-			Matched: true,
+			Skill:    mt.Skill,
+			Score:    mt.Score,
+			Reasons:  mt.Reasons,
+			Matched:  true,
+			Active:   true,
+			Category: catMeta[id].Category,
 		})
 	}
 	var rest []string
@@ -373,10 +392,25 @@ func (m *DashboardModel) buildSkillItems(cat map[string]skills.Skill) {
 	}
 	slices.Sort(rest)
 	for _, id := range rest {
+		seen[id] = true
 		items = append(items, DashboardSkillItem{
-			Skill:   cat[id],
-			Score:   0,
-			Matched: false,
+			Skill:    cat[id],
+			Score:    0,
+			Matched:  false,
+			Active:   true,
+			Category: catMeta[id].Category,
+		})
+	}
+	for _, e := range entries {
+		if seen[e.ID] {
+			continue
+		}
+		items = append(items, DashboardSkillItem{
+			Skill:    e.Skill,
+			Score:    0,
+			Matched:  false,
+			Active:   false,
+			Category: e.Category,
 		})
 	}
 	m.skillItems = items
@@ -746,6 +780,43 @@ func (m DashboardModel) handleTabKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "v":
 			m.skillPreviewL2 = !m.skillPreviewL2
 			m.detailScroll = 0
+		case " ":
+			if len(m.skillItems) == 0 {
+				return m, nil
+			}
+			it := m.skillItems[m.skillCursor]
+			id := it.Skill.Meta.ID
+			if it.Skill.Meta.Locked {
+				m.statusMsg = fmt.Sprintf("Skill %q is locked and cannot be disabled", id)
+				return m, nil
+			}
+			paths := m.handle.Paths()
+			pc, err := config.LoadProfile(paths, m.handle.Name())
+			if err != nil {
+				pc = m.handle.Config()
+			}
+			var msg string
+			if it.Active {
+				pc.Skills.Disable = addUniqueString(pc.Skills.Disable, id)
+				pc.Skills.Enable = removeStringItem(pc.Skills.Enable, id)
+				msg = fmt.Sprintf("Disabled skill %q for profile %q", id, pc.Name)
+			} else {
+				pc.Skills.Enable = addUniqueString(pc.Skills.Enable, id)
+				pc.Skills.Disable = removeStringItem(pc.Skills.Disable, id)
+				msg = fmt.Sprintf("Enabled skill %q for profile %q", id, pc.Name)
+			}
+			if err := config.SaveProfile(paths, pc); err != nil {
+				m.statusMsg = "Error saving skill toggle: " + err.Error()
+				return m, nil
+			}
+			m.Refresh()
+			for idx, si := range m.skillItems {
+				if si.Skill.Meta.ID == id {
+					m.skillCursor = idx
+					break
+				}
+			}
+			m.statusMsg = msg
 		}
 
 	case TabOverride:
@@ -1139,7 +1210,13 @@ func (m DashboardModel) renderMemories(cleanLine, cleanText func(string) string,
 
 func (m DashboardModel) renderSkills(cleanLine, cleanText func(string) string, okStyle, warnStyle, dimStyle lipgloss.Style, w, budget int) string {
 	var sb strings.Builder
-	lintStatus := okStyle.Render(fmt.Sprintf("Lint OK (%d skills, 0 warnings)", len(m.skillItems)))
+	activeCount := 0
+	for _, it := range m.skillItems {
+		if it.Active {
+			activeCount++
+		}
+	}
+	lintStatus := okStyle.Render(fmt.Sprintf("Lint OK (%d active / %d catalog skills, 0 warnings)", activeCount, len(m.skillItems)))
 	if len(m.skillLoadErrs) > 0 || len(m.skillLintWarnings) > 0 {
 		lintStatus = warnStyle.Render(fmt.Sprintf("Lint: %d load error(s), %d warning(s)", len(m.skillLoadErrs), len(m.skillLintWarnings)))
 	}
@@ -1181,16 +1258,22 @@ func (m DashboardModel) renderSkills(cleanLine, cleanText func(string) string, o
 		if i == m.skillCursor {
 			cursor = "> "
 		}
+		box := "[ ]"
+		if it.Active {
+			box = "[x]"
+		}
 		locked := ""
 		if it.Skill.Meta.Locked {
 			locked = " [LOCKED]"
 		}
 		reasons := "unmatched"
-		if len(it.Reasons) > 0 {
+		if !it.Active {
+			reasons = "inactive"
+		} else if len(it.Reasons) > 0 {
 			reasons = cleanLine(strings.Join(it.Reasons, ", "))
 		}
-		row := fmt.Sprintf("%s%-22s score=%5.1f  layer=%-7s prio=%3d%s  (%s)",
-			cursor, cleanLine(it.Skill.Meta.ID), it.Score, cleanLine(it.Skill.Layer), it.Skill.Meta.Priority, locked, reasons)
+		row := fmt.Sprintf("%s%s %-22s score=%5.1f  layer=%-7s prio=%3d%s  (%s)",
+			cursor, box, cleanLine(it.Skill.Meta.ID), it.Score, cleanLine(it.Skill.Layer), it.Skill.Meta.Priority, locked, reasons)
 		sb.WriteString(truncateRunes(row, w) + "\n")
 	}
 	if len(m.skillItems) > listMax {
@@ -1351,7 +1434,7 @@ func (m DashboardModel) helpBar(quarantined bool) string {
 	case TabMemories:
 		return "[j/k] Move   [/] Filter   [enter] Inspect   [J/K] Scroll   [p] Pin/Unpin   [f] Forget   |  " + base
 	case TabSkills:
-		return "[j/k] Move   [v] Toggle L1/L2   [J/K] Scroll   |  " + base
+		return "[j/k] Move   [space] Enable/Disable   [v] Toggle L1/L2   [J/K] Scroll   |  " + base
 	case TabOverride:
 		return "[e] Edit in $EDITOR   [J/K] Scroll   |  " + base
 	case TabDream:
@@ -1361,4 +1444,23 @@ func (m DashboardModel) helpBar(quarantined bool) string {
 	default:
 		return base
 	}
+}
+
+func addUniqueString(list []string, item string) []string {
+	if slices.Contains(list, item) {
+		return list
+	}
+	out := append(slices.Clone(list), item)
+	slices.Sort(out)
+	return out
+}
+
+func removeStringItem(list []string, item string) []string {
+	var out []string
+	for _, s := range list {
+		if s != item {
+			out = append(out, s)
+		}
+	}
+	return out
 }
