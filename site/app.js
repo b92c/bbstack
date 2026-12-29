@@ -1,5 +1,5 @@
 (() => {
-  const RELEASE_BASE = "https://github.com/b92c/bbstack/releases/download/v0.1.0";
+  const RELEASE_BASE = "https://github.com/b92c/bbstack/releases/download/v0.2.0";
 
   // 1. OS / Architecture detection for primary Hero download CTA
   const heroBtn = document.getElementById("heroDownloadBtn");
@@ -21,8 +21,8 @@
       arch = ua.includes("aarch64") || ua.includes("arm64") ? "arm64" : "amd64";
       display = arch === "arm64" ? "Linux (ARM64)" : "Linux (x86_64)";
     } else if (isWin) {
-      heroBtn.href = "https://github.com/b92c/bbstack/releases/tag/v0.1.0";
-      heroLabel.textContent = "Download v0.1.0";
+      heroBtn.href = "https://github.com/b92c/bbstack/releases/tag/v0.2.0";
+      heroLabel.textContent = "Download v0.2.0";
       if (heroNote) {
         heroNote.innerHTML = 'Prebuilt binaries for macOS &amp; Linux (<code>arm64</code> / <code>amd64</code>) — <a href="#download">see all builds &amp; Go install</a>';
       }
@@ -44,7 +44,7 @@
       }
     }
 
-    heroBtn.href = `${RELEASE_BASE}/bbstack_0.1.0_${os}_${arch}.tar.gz`;
+    heroBtn.href = `${RELEASE_BASE}/bbstack_0.2.0_${os}_${arch}.tar.gz`;
     heroLabel.textContent = `Download for ${display}`;
   }
   detectDownloadTarget();

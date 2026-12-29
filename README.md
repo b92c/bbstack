@@ -4,7 +4,7 @@
 
 **Local-First Context & Memory Control Plane for AI Coding Agents**
 
-[![Release v0.1.0](https://img.shields.io/github/v/release/b92c/bbstack?color=38BDF8&label=Release)](https://github.com/b92c/bbstack/releases/tag/v0.1.0)
+[![Release v0.2.0](https://img.shields.io/github/v/release/b92c/bbstack?color=38BDF8&label=Release)](https://github.com/b92c/bbstack/releases/tag/v0.2.0)
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Zero CGO](https://img.shields.io/badge/CGO-0%20(Static%20Binary)-56D364)](https://github.com/ncruces/go-sqlite3)
 [![CI](https://github.com/b92c/bbstack/actions/workflows/ci.yml/badge.svg)](https://github.com/b92c/bbstack/actions/workflows/ci.yml)
@@ -12,7 +12,7 @@
 
 One brain across **Claude Code**, **Antigravity**, **Gemini CLI**, and **OpenCode** — physically isolated `work` vs `personal` SQLite databases, zero `git status` pollution, local DLP scrubbing, and sub-20ms hooks.
 
-[Quick Start](#quick-start-60-seconds) · [Visual Tour](#visual-tour) · [Architecture](#architecture) · [Agent Matrix](#supported-agents-matrix) · [Workflows](#developer-workflows) · [MCP Reference](#mcp-interface-reference) · [Tutorial (PT-BR)](docs/tutorial-dia-a-dia.md)
+[Quick Start](#quick-start-60-seconds) · [Skill Catalog](#built-in-skill-catalog-21-offline-presets) · [Visual Tour](#visual-tour) · [Architecture](#architecture) · [Agent Matrix](#supported-agents-matrix) · [Workflows](#developer-workflows) · [Tutorial (EN)](docs/daily-workflow.md) · [Tutorial (PT-BR)](docs/tutorial-dia-a-dia.md)
 
 </div>
 
@@ -45,12 +45,12 @@ One brain across **Claude Code**, **Antigravity**, **Gemini CLI**, and **OpenCod
 
 ## Quick Start (60 Seconds)
 
-### Option A — Prebuilt Binary (`v0.1.0`, macOS & Linux `arm64`/`amd64`)
+### Option A — Prebuilt Binary (`v0.2.0`, macOS & Linux `arm64`/`amd64`)
 
 ```bash
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
-VER="0.1.0"
+VER="0.2.0"
 TAR="bbstack_${VER}_${OS}_${ARCH}.tar.gz"
 
 curl -fsSLO "https://github.com/b92c/bbstack/releases/download/v${VER}/${TAR}"
@@ -65,7 +65,7 @@ rm -f "${TAR}" checksums.txt
 ### Option B — Go Install (`CGO_ENABLED=0`)
 
 ```bash
-CGO_ENABLED=0 go install github.com/b92c/bbstack/cmd/bbstack@v0.1.0
+CGO_ENABLED=0 go install github.com/b92c/bbstack/cmd/bbstack@v0.2.0
 export PATH="$(go env GOPATH)/bin:$PATH"
 ```
 
@@ -82,7 +82,37 @@ bbstack setup all
 bbstack doctor && bbstack dashboard
 ```
 
-> **Hands-on Guide (PT-BR):** Follow the step-by-step [Day-in-the-Life Developer Tutorial](docs/tutorial-dia-a-dia.md) for daily workflows across multiple agents and repositories.
+> **Hands-on Guides:** Follow the AI-first [Daily Workflow Guide (EN)](docs/daily-workflow.md) or [Tutorial Prático (PT-BR)](docs/tutorial-dia-a-dia.md) to let your AI configure and maintain `bbstack` for you.
+
+---
+
+## Built-in Skill Catalog (21 Offline Presets)
+
+`bbstack` ships **21 curated Schema v2 skills embedded directly in the binary** (`//go:embed`, zero network calls, zero supply-chain risk). Stack presets only inject tokens when the active repo matches their `files`, `dependencies`, `globs`, or `intents`.
+
+| Group | Skills | Default |
+| :--- | :--- | :---: |
+| **Core & Stack (5)** | `security-baseline` (`locked`), `code-review`, `frontend-react`, `backend-go`, `backend-python` | **Active** |
+| **Engineering Roles (10)** | `bug-fixer`, `feature-developer`, `test-writer`, `refactoring-specialist`, `performance-optimizer`, `documentation-writer`, `phase-planner`, `security-auditor`, `agent-architect`, `prompt-engineer` | Opt-in |
+| **Stack, Data & Workflow (6)** | `typescript-strict`, `sql-postgres`, `docker-devops`, `api-design`, `git-pr-hygiene`, `multi-agent-quality-gate` | Opt-in |
+
+```bash
+# Inspect all 21 built-in & local skills with activation status
+bbstack skills catalog
+
+# Interactive multi-select checklist (also runs during interactive 'bbstack init')
+bbstack skills select                 # global defaults
+bbstack skills select --profile work  # override for a single profile
+
+# Enable, disable, inspect, or eject a built-in preset to edit locally
+bbstack skills enable bug-fixer test-writer sql-postgres
+bbstack skills disable backend-python --profile work
+bbstack skills show frontend-react
+bbstack skills customize backend-go   # writes ~/.config/bbstack/skills/backend-go/SKILL.md (0600)
+
+# Or toggle any skill instantly with Space inside the dashboard Skills tab (press 3)
+bbstack dashboard
+```
 
 ---
 
