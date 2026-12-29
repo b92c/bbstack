@@ -169,6 +169,21 @@ pre {
   }
 }
 
+@media (max-width: 460px) {
+  .nav-inner {
+    gap: 0.5rem;
+  }
+
+  .brand .badge-version {
+    display: none;
+  }
+
+  .nav-actions .btn-sm {
+    padding: 0.38rem 0.68rem;
+    font-size: 0.82rem;
+  }
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;
@@ -266,6 +281,12 @@ pre {
   align-items: center;
 }
 
+.hero-grid > *,
+.bento-grid > *,
+.catalog-grid > * {
+  min-width: 0;
+}
+
 @media (min-width: 960px) {
   .hero {
     padding: 5.5rem 0 4.5rem;
@@ -331,6 +352,7 @@ pre {
   background: rgba(56, 189, 248, 0.1);
   padding: 0.08rem 0.35rem;
   border-radius: 5px;
+  overflow-wrap: anywhere;
 }
 
 .hero-ctas {
@@ -359,6 +381,7 @@ pre {
 }
 
 .quick-install code {
+  min-width: 0;
   font-size: 0.82rem;
   color: var(--emerald);
   overflow-x: auto;
