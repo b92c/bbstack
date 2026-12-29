@@ -121,17 +121,10 @@ pre {
   text-decoration: none;
 }
 
-.brand-mark {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--cyan), var(--indigo));
-  color: #080b12;
-  font-family: var(--font-mono);
-  font-weight: 800;
-  font-size: 0.82rem;
+.brand-logo {
+  display: block;
+  image-rendering: pixelated;
+  flex-shrink: 0;
 }
 
 .badge-version {
